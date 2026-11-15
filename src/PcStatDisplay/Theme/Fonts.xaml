@@ -1,0 +1,62 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                    xmlns:sys="clr-namespace:System;assembly=System.Runtime">
+    <FontFamily x:Key="UiFont">Segoe UI</FontFamily>
+    <FontFamily x:Key="NumFont">Bahnschrift</FontFamily>
+
+    <!-- Sizes are named in pt (px = pt × 4/3). The panel is read from 1 m or more on a ~170 DPI screen, so it uses
+         three sizes only: labels and units Pt18 (24 px), secondary values Pt21 (28 px), main values Pt30 (40 px).
+         Uptime is Pt24 (32 px); in the big cards, stats are Pt33 (44 px) and gauge values Pt54 (72 px). Text is Bahnschrift SemiCondensed, so big digits still fit their column. -->
+    <sys:Double x:Key="Pt10">13.3333</sys:Double>
+    <sys:Double x:Key="Pt11">14.6667</sys:Double>
+    <sys:Double x:Key="Pt12">16</sys:Double>
+    <sys:Double x:Key="Pt18">24</sys:Double>
+    <sys:Double x:Key="Pt21">28</sys:Double>
+    <sys:Double x:Key="Pt24">32</sys:Double>
+    <sys:Double x:Key="Pt30">40</sys:Double>
+    <sys:Double x:Key="Pt33">44</sys:Double>
+    <sys:Double x:Key="Pt42">56</sys:Double>
+    <sys:Double x:Key="Pt54">72</sys:Double>
+
+    <!-- Shared text style: crisp Display metrics, and the text cell's top-left at Canvas.Left/Top -->
+    <Style TargetType="TextBlock">
+        <Setter Property="FontFamily" Value="{StaticResource UiFont}" />
+        <Setter Property="Foreground" Value="{StaticResource Text}" />
+        <Setter Property="TextOptions.TextFormattingMode" Value="Display" />
+        <Setter Property="TextOptions.TextRenderingMode" Value="Grayscale" />
+        <Setter Property="SnapsToDevicePixels" Value="True" />
+    </Style>
+
+    <!-- Panel text: label (muted), title (bold, coloured by the caller), secondary and main values (bold). Units inside a
+         value are Runs with the UnitRun style. -->
+    <Style x:Key="Lbl" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+        <Setter Property="FontFamily" Value="{StaticResource NumFont}" />
+        <Setter Property="FontStretch" Value="SemiCondensed" />
+        <Setter Property="FontSize" Value="{StaticResource Pt18}" />
+        <Setter Property="Foreground" Value="{StaticResource Muted}" />
+    </Style>
+    <Style x:Key="Title" TargetType="TextBlock" BasedOn="{StaticResource Lbl}">
+        <Setter Property="FontWeight" Value="Bold" />
+    </Style>
+    <Style x:Key="Val" TargetType="TextBlock" BasedOn="{StaticResource Lbl}">
+        <Setter Property="FontSize" Value="{StaticResource Pt30}" />
+        <Setter Property="FontWeight" Value="Bold" />
+        <Setter Property="Foreground" Value="{StaticResource Text}" />
+        <Setter Property="Tag" Value="main" />
+    </Style>
+    <Style x:Key="Val2" TargetType="TextBlock" BasedOn="{StaticResource Val}">
+        <Setter Property="FontSize" Value="{StaticResource Pt21}" />
+        <Setter Property="Tag" Value="{x:Null}" />
+    </Style>
+    <Style x:Key="UnitRun" TargetType="Run">
+        <Setter Property="FontSize" Value="{StaticResource Pt18}" />
+        <Setter Property="FontWeight" Value="Normal" />
+        <Setter Property="Foreground" Value="{StaticResource Muted}" />
+    </Style>
+
+    <!-- Bold value in the panel's number style -->
+    <Style x:Key="NumText" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}">
+        <Setter Property="FontFamily" Value="{StaticResource NumFont}" />
+        <Setter Property="FontWeight" Value="Bold" />
+    </Style>
+</ResourceDictionary>

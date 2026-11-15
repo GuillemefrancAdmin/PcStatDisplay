@@ -1,0 +1,14 @@
+PcStatDisplay's setup program contains the official, unmodified PawnIO installer (PawnIO_setup.exe) and runs it
+when the PawnIO driver is not installed. PawnIO is a separate program, not part of PcStatDisplay.
+
+PawnIO - Input-output driver
+Copyright (C) namazso <admin@namazso.eu>
+License: GNU General Public License, version 2 or later (see PawnIO-COPYING.txt next to this file).
+
+Website:          https://pawnio.eu
+Source code:      https://github.com/namazso/PawnIO
+Installer source: https://github.com/namazso/PawnIO.Setup/releases (the bundled release is listed in the
+                  setup log and in Apps & Features after installation)
+
+PawnIO is installed system-wide and is not removed when PcStatDisplay is uninstalled; remove it from
+Settings > Apps if no other program needs it.

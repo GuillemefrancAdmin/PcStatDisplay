@@ -1,0 +1,20 @@
+bin/
+obj/
+publish/
+.vs/
+*.user
+TestResults/
+sensors-dump.txt
+PcStatDisplay.log
+artifacts/
+legacy/
+installer/redist/
+
+# Local tooling and credentials
+*.key
+/tests/key
+.claude/scheduled_tasks.lock
+.github/copilot-instructions.md
+.github/copilot-toolbox-mcp-skills-awareness.md
+CLINE_LITELLM_SETUP.md
+test_litellm.json

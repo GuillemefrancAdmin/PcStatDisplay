@@ -1,0 +1,1142 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Documents;
+using System.Windows.Threading;
+using PcStatDisplay.Controls;
+using PcStatDisplay.Hosting;
+using PcStatDisplay.Layout;
+using PcStatDisplay.Models;
+using PcStatDisplay.ViewModels;
+
+namespace PcStatDisplay.Tests;
+
+/// <summary>
+/// Drives a real (unshown) MainWindow through its own menus with a temporary settings file: adding, showing, resizing,
+/// removing and dragging cards on the grid, edit mode, and saving the grid only when the panel is locked.
+/// </summary>
+public sealed class LayoutEditingTests : IDisposable
+{
+    readonly string _dir = Path.Combine(Path.GetTempPath(), "PcStatDisplay.Tests." + Guid.NewGuid().ToString("N"));
+    string FilePath => Path.Combine(_dir, "panel-settings.json");
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_dir)) Directory.Delete(_dir, recursive: true);
+    }
+
+    MainWindow Open()
+    {
+        var w = new MainWindow(settingsPath: FilePath);
+        w.Panel.DataContext = new MainViewModel();
+        Refresh(w);
+        return w;
+    }
+
+    static void Refresh(MainWindow w)
+    {
+        w.Panel.Measure(new Size(1280, 400));
+        w.Panel.Arrange(new Rect(0, 0, 1280, 400));
+        w.Panel.UpdateLayout();
+    }
+
+    static MenuItem Item(ItemsControl menu, string header) =>
+        menu.Items.OfType<MenuItem>().Single(i => (string)i.Header == header);
+
+    static void Click(MenuItem item) => item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+
+    static void Open(ContextMenu menu) => menu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent, menu));
+
+    /// <summary>The Canvas menu as a right-click on <paramref name="on"/> opens it (null: the background).</summary>
+    static MenuItem CanvasMenu(MainWindow w, DependencyObject? on = null) => w.CanvasMenuFor(on);
+
+    static MenuItem LockItem(MainWindow w) => Item(CanvasMenu(w), "Lock panel");
+
+    static string[] Headers(ItemsControl menu) => menu.Items.OfType<MenuItem>().Select(i => (string)i.Header).ToArray();
+
+    static CardView CardOf(MainWindow w, string content) => w.Panel.Cards.Single(c => c.Card.Content == content);
+
+    /// <summary>The cards on the canvas, separators left out.</summary>
+    static int CardCount(MainWindow w) => w.Panel.Cards.Count(c => !c.Card.IsSeparator);
+
+    static FreeCell CellAt(MainWindow w, int col, int row)
+    {
+        var r = w.Panel.Geometry.Grid.Rect(col, row, 1, 1);
+        return w.Panel.FreeCells.Single(f => Math.Abs(Canvas.GetLeft(f) - r.X) < 0.5 && Math.Abs(Canvas.GetTop(f) - r.Y) < 0.5);
+    }
+
+    [Fact]
+    public void Edit_cards_through_their_menus() => TestUi.Run(() =>
+    {
+        // First start: the blank canvas, unlocked, every cell a placeholder; then Layout ▸ Default layout.
+        var w = Open();
+        Assert.False(w.Panel.Locked);
+        Assert.Empty(w.Panel.Cards);
+        Assert.Empty(w.Panel.SeparatorViews);
+        Assert.Equal(90, w.Panel.FreeCells.Count());   // 18 × 5 small squares
+        Assert.All(w.Panel.FreeCells, f => Assert.InRange(f.Width, 62, 66));
+        Click(Item(CanvasMenu(w), "Default layout"));
+        Assert.Equal(3, CardCount(w));   // the three overviews fill the 4 rows under the header separator
+        Assert.Single(w.Panel.SeparatorViews);
+        Assert.Empty(w.Panel.FreeCells);
+
+        // Remove the CPU overview: its 6×4 cells become free squares.
+        Click(Item(CanvasMenu(w, CardOf(w, "overview.cpu")), "Remove"));
+        Assert.Equal(24, w.Panel.FreeCells.Count());
+
+        // Add Storage on (0,1), under the header separator: its default 8×4 doesn't fit (column 7 is GPU 1), so 6×4.
+        Click(Item(Item(Item(CanvasMenu(w, CellAt(w, 0, 1)), "Add card"), "Overviews"), "Storage"));
+        var storage = CardOf(w, "overview.storage");
+        Assert.Equal((6, 4), (storage.Card.W, storage.Card.H));
+
+        // Size menu: from 2×1; shrinking is allowed, growing into GPU 1 is not.
+        var size = Item(CanvasMenu(w, storage), "Size");
+        Assert.Equal("2×1", Headers(Item(size, "1 row"))[0]);
+        Assert.True(Item(Item(size, "1 row"), "2×1").IsEnabled);
+        Assert.False(Item(Item(size, "4 rows"), "8×4").IsEnabled);
+        Assert.True(Item(Item(size, "4 rows"), "6×4").IsChecked);
+        Click(Item(Item(size, "2 rows"), "4×2"));
+        Assert.Equal((4, 2), (CardOf(w, "overview.storage").Card.W, CardOf(w, "overview.storage").Card.H));
+
+        // Show another content in the same card: same place and size.
+        Click(Item(Item(CanvasMenu(w, CardOf(w, "overview.storage")), "Show"), "Overviews").Items.OfType<MenuItem>().Single(i => (string)i.Header == "CPU"));
+        var cpu = CardOf(w, "overview.cpu");
+        Assert.Equal(new GridCard("overview.cpu", 0, 1, 4, 2), cpu.Card);
+        Assert.Equal("load+temp", cpu.Variant.Name);   // responsive: a 4×2 CPU card shows load and temperature
+
+        // Layout ▸ Blank canvas, then Default layout again.
+        Click(Item(CanvasMenu(w), "Blank canvas"));
+        Assert.Empty(w.Panel.Cards);
+        Assert.Empty(w.Panel.SeparatorViews);
+        Assert.Equal(90, w.Panel.FreeCells.Count());
+        Click(Item(CanvasMenu(w), "Default layout"));
+        Assert.Equal(3, CardCount(w));
+        w.Close();
+    });
+
+    [Fact]
+    public void A_grid_separator_line_can_be_dragged_to_another_gap() => TestUi.Run(() =>
+    {
+        var w = Open();
+        Click(Item(CanvasMenu(w, CellAt(w, 0, 0)), "Add horizontal line"));
+        var line = Assert.Single(w.Panel.Grid.Lines!);
+        Assert.Equal(1, line.Line);
+        Assert.Empty(w.Panel.SeparatorViews);
+        Assert.Equal(90, w.Panel.FreeCells.Count());
+
+        var geometry = w.Panel.Geometry.Grid;
+        var drawn = w.Panel.LineRect(line);
+        Assert.Equal(geometry.Area.Right, drawn.Right, 2);
+        double x = drawn.X + drawn.Width / 2;
+        double nextGapY = geometry.Area.Y + 2 * (geometry.CellH + GridGeometry.Gap) - GridGeometry.Gap / 2;
+        w.Panel.BeginLineDrag(0, PanelView.LineDrag.Move, new Point(x, drawn.Y + drawn.Height / 2));
+        w.Panel.LineDragTo(new Point(x, nextGapY));
+        w.Panel.DropLine();
+
+        Assert.Equal(2, Assert.Single(w.Panel.Grid.Lines!).Line);
+        Assert.Contains(w.Panel.LineGrips, grip => (string?)grip.ToolTip == "Drag to move separator");
+        Assert.Equal(90, w.Panel.FreeCells.Count());
+        w.Close();
+    });
+
+    [Fact]
+    public void A_finite_vertical_line_can_move_up_or_down() => TestUi.Run(() =>
+    {
+        var geometry = CanvasGeometry.For(CellSize.Medium).Grid;
+        new PanelSettings(Grid: new CardGrid([], geometry.Columns, geometry.Rows, CellSize.Medium, [
+            new GridLine(false, 6, 0, 2),
+        ])).Save(FilePath);
+        var w = Open();
+        var vertical = w.Panel.Grid.Lines!.Single(l => !l.Horizontal);
+        var rect = w.Panel.LineRect(vertical);
+        double pitch = w.Panel.Geometry.Grid.CellH + GridGeometry.Gap;
+        int index = w.Panel.Grid.Lines!.ToList().IndexOf(vertical);
+
+        w.Panel.BeginLineDrag(index, PanelView.LineDrag.Move, new Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2));
+        w.Panel.LineDragTo(new Point(rect.X + rect.Width / 2, rect.Y + rect.Height / 2 + pitch));
+        w.Panel.DropLine();
+
+        vertical = w.Panel.Grid.Lines!.Single(l => !l.Horizontal);
+        Assert.Equal(1, vertical.Start);
+        Assert.Equal(2, vertical.Length);
+        w.Close();
+    });
+
+    [Fact]
+    public void Perpendicular_grid_lines_do_not_clip_each_other() => TestUi.Run(() =>
+    {
+        var w = Open();
+        Click(Item(CanvasMenu(w, CellAt(w, 0, 0)), "Add horizontal line"));
+        Click(Item(CanvasMenu(w, CellAt(w, 5, 0)), "Add vertical line"));
+        Click(Item(CanvasMenu(w, CellAt(w, 10, 0)), "Add vertical line"));
+
+        var geometry = w.Panel.Geometry.Grid;
+        var horizontal = w.Panel.Grid.Lines!.Single(l => l.Horizontal);
+        var verticals = w.Panel.Grid.Lines!.Where(l => !l.Horizontal).ToArray();
+        var horizontalRect = w.Panel.LineRect(horizontal);
+
+        Assert.Equal(geometry.Area.Right, horizontalRect.Right, 2);
+        Assert.All(verticals, vertical => Assert.Equal(geometry.Area.Bottom, w.Panel.LineRect(vertical).Bottom, 2));
+        Assert.Equal(2, verticals.Length);
+        w.Close();
+    });
+
+    [Fact]
+    public void Extending_selected_line_stops_at_next_separator_without_shortening_the_other() => TestUi.Run(() =>
+    {
+        var w = Open();
+        Click(Item(CanvasMenu(w, CellAt(w, 0, 0)), "Add horizontal line"));
+        Click(Item(CanvasMenu(w, CellAt(w, 5, 0)), "Add vertical line"));
+
+        var lines = w.Panel.Grid.Lines!;
+        int verticalIndex = lines.ToList().FindIndex(l => !l.Horizontal);
+        var grip = w.Panel.LineGrips.First(g => g.Tag is CanvasTarget.Line line && line.Index == verticalIndex);
+        Click(Item(CanvasMenu(w, grip), "Extend to next line or edge"));
+
+        var geometry = w.Panel.Geometry.Grid;
+        var horizontal = w.Panel.Grid.Lines!.Single(l => l.Horizontal);
+        var vertical = w.Panel.Grid.Lines!.Single(l => !l.Horizontal);
+        double horizontalCenter = geometry.Area.Y + horizontal.Line * (geometry.CellH + GridGeometry.Gap) - GridGeometry.Gap / 2;
+        Assert.Equal(1, vertical.Length);
+        Assert.Equal(w.Panel.Grid.Columns, horizontal.Length);
+        Assert.Equal(horizontalCenter, w.Panel.LineRect(vertical).Bottom, 2);
+        Assert.Equal(geometry.Area.Right, w.Panel.LineRect(horizontal).Right, 2);
+        w.Close();
+    });
+
+    [Fact]
+    public void Extending_line_without_a_crossing_reaches_the_grid_edge()
+    {
+        var grid = new CardGrid([], 18, 5, CellSize.Medium, [new GridLine(false, 6, 1, 1)]);
+
+        var extended = grid.ExtendLineToNextBoundary(0);
+
+        Assert.Equal(new GridLine(false, 6, 1, 4), Assert.Single(extended.Lines!));
+    }
+
+    [Fact]
+    public void Empty_saved_separators_become_movable_gap_lines() => TestUi.Run(() =>
+    {
+        var geometry = CanvasGeometry.For(CellSize.ExtraSmall).Grid;
+        var grid = new CardGrid([
+            new(Separators.Horizontal, 0, 0, 30, 2),
+            new(Separators.Horizontal, 0, 7, 30, 2),
+            new(Separators.Vertical, 9, 2, 4, 5),
+            new(Separators.Vertical, 22, 2, 4, 5),
+        ], geometry.Columns, geometry.Rows, CellSize.ExtraSmall);
+        new PanelSettings(Grid: grid, CellSize: "extraSmall").Save(FilePath);
+        var w = Open();
+
+        Assert.Empty(w.Panel.SeparatorViews);
+        Assert.Empty(w.Panel.Grid.Cards);
+        Assert.Equal([
+            new GridLine(true, 2, 0, 30),
+            new GridLine(true, 7, 0, 30),
+            new GridLine(false, 13, 2, 5),
+            new GridLine(false, 22, 2, 5),
+        ], w.Panel.Grid.Lines);
+        Assert.Equal(270, w.Panel.FreeCells.Count());
+
+        LockItem(w).IsChecked = true;
+        var saved = PanelSettings.Load(FilePath).Grid!;
+        Assert.Empty(saved.Cards);
+        Assert.Equal(w.Panel.Grid.Lines, saved.Lines);
+        w.Close();
+    });
+
+    [Fact]
+    public void Saved_reading_separators_keep_readings_without_empty_cell_placeholders() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([
+            new(Separators.Horizontal, 0, 4, 18, 1, Inner: [new("sys.clock", 0, 0, 3, 1)]),
+            new(Separators.Vertical, 16, 0, 2, 3, Inner: [new("temp.tctl", 0, 0, 2, 2)]),
+        ])).Save(FilePath);
+        var w = Open();
+
+        Assert.Equal(2, w.Panel.SeparatorViews.Count());
+        Assert.All(w.Panel.SeparatorViews, separator => Assert.Empty(separator.Children.OfType<FreeCell>()));
+        Assert.Contains(w.Panel.SeparatorViews, separator => separator.Children.OfType<BarItem>().Any(item => item.Def?.Id == "sys.clock"));
+        Assert.Contains(w.Panel.SeparatorViews, separator => separator.Card.Inner?.Any(reading => reading.Content == "temp.tctl") == true);
+        w.Close();
+    });
+
+    [Fact]
+    public void Readings_in_overview_cards_use_the_canvas_cells_and_resize_like_cards() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([new("overview.cpu", 0, 0, 8, 5)])).Save(FilePath);
+        var w = Open();
+        var cpu = CardOf(w, "overview.cpu");
+        Assert.Equal("head", cpu.Variant.Name);
+        Assert.Equal(1, cpu.Scale);
+        Assert.Equal(16, cpu.InnerCells.Count);   // 2×4 right of the head + 8 in row 5, each a canvas cell
+        var g = w.Panel.Geometry.Grid;
+        Assert.All(cpu.Children.OfType<FreeCell>(), f => Assert.Equal(g.CellW, f.Width, 3));
+
+        // click a free cell: the readings; VRM goes there 2×1
+        var cell = cpu.Children.OfType<FreeCell>().First(f => f.Tag is CanvasTarget.InnerCell(_, 6, 0));
+        Assert.DoesNotContain("Empty", Headers(w.AddMenuFor(cell)!));
+        Click(Item(Item(w.AddMenuFor(cell)!, "Temperatures"), "VRM"));
+        cpu = CardOf(w, "overview.cpu");
+        Assert.Equal([new GridCard("temp.vrm", 6, 0, 2, 1)], cpu.Card.Inner!);
+        Assert.Equal(14, cpu.InnerCells.Count);
+        Assert.Equal(2, cpu.InnerViews[0].Card.W);
+
+        // its grips: drag the bottom edge down two rows → 2×3; over the head → refused
+        var vrm = cpu.InnerViews[0];
+        var inner = new GridGeometry(g.Rect(cpu.Card), 8, 5);
+        w.Panel.BeginResize(cpu, ResizeEdge.Bottom, 0);
+        w.Panel.ResizeTo(new Point(inner.Rect(6, 0, 2, 3).X + 20, inner.Rect(6, 0, 2, 3).Bottom));
+        w.Panel.DropResize();
+        Assert.Equal(new GridCard("temp.vrm", 6, 0, 2, 3), CardOf(w, "overview.cpu").Card.Inner![0]);
+        w.Panel.BeginResize(CardOf(w, "overview.cpu"), ResizeEdge.Left, 0);
+        w.Panel.ResizeTo(new Point(inner.Rect(4, 0, 1, 1).X, inner.Rect(4, 0, 1, 1).Y + 10));
+        w.Panel.DropResize();
+        Assert.Equal(new GridCard("temp.vrm", 6, 0, 2, 3), CardOf(w, "overview.cpu").Card.Inner![0]);
+
+        // Canvas on it: change, then Empty; lock: kept, free cells hidden
+        Click(Item(Item(CanvasMenu(w, CardOf(w, "overview.cpu").InnerViews[0]), "Fans"), "AIO pump"));
+        Assert.Equal("fan.aio", CardOf(w, "overview.cpu").Card.Inner![0].Content);
+        Click(Item(Item(w.AddMenuFor(CardOf(w, "overview.cpu").Children.OfType<FreeCell>().First(f => f.Tag is CanvasTarget.InnerCell(_, 0, 4)))!, "Temperatures"), "CPU Tctl"));
+        Click(Item(CanvasMenu(w, CardOf(w, "overview.cpu").InnerViews[1]), "Empty"));
+        LockItem(w).IsChecked = true;
+        var after = Open();
+        var locked = CardOf(after, "overview.cpu");
+        Assert.Empty(locked.Children.OfType<FreeCell>());
+        Assert.Equal([new GridCard("fan.aio", 6, 0, 2, 3)], locked.Card.Inner!);
+        foreach (var x in new[] { w, after }) x.Close();
+    });
+
+    [Fact]
+    public void Clicking_an_empty_placeholder_opens_what_can_go_there() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([new("overview.cpu", 0, 0, 8, 5, Inner: [new("temp.vrm", 6, 0, 2, 2)])])).Save(FilePath);
+        var w = Open();
+
+        // a free cell of the canvas: the card catalogue at once, and a pick places the card there
+        var menu = w.AddMenuFor(CellAt(w, 10, 1));
+        Assert.NotNull(menu);
+        Assert.Contains("Temperatures", Headers(menu!));
+        Assert.DoesNotContain("Add card", Headers(menu!));
+        Click(Item(Item(menu!, "Temperatures"), "CPU Tctl"));
+        var tctl = CardOf(w, "temp.tctl");
+        Assert.Equal((10, 1), (tctl.Card.Col, tctl.Card.Row));
+
+        // an empty placeholder inside the CPU card: the readings; a filled one or a card itself opens nothing
+        var cpu = CardOf(w, "overview.cpu");
+        var slotMenu = w.AddMenuFor(cpu.Children.OfType<FreeCell>().First());
+        Assert.NotNull(slotMenu);
+        Click(Item(Item(slotMenu!, "Fans"), "AIO pump"));
+        cpu = CardOf(w, "overview.cpu");
+        Assert.Contains(cpu.InnerViews, v => v.Card.Content == "fan.aio");
+        Assert.Null(w.AddMenuFor(cpu.InnerViews[0]));
+        Assert.Null(w.AddMenuFor(cpu));
+
+        // locked: clicks open nothing
+        var free = CellAt(w, 12, 1);
+        LockItem(w).IsChecked = true;
+        Assert.Null(w.AddMenuFor(free));
+        w.Close();
+    });
+
+    [Fact]
+    public void Head_stats_of_cpu_and_gpu_cards_are_placeholders() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([new("overview.cpu", 0, 0, 6, 4), new("overview.gpu1", 6, 0, 6, 4), new("overview.gpu2", 12, 0, 4, 3)])).Save(FilePath);
+        var w = Open();
+        Assert.Equal(3, CardVisuals.HeadSlots(CardOf(w, "overview.cpu")).Count());
+        Assert.Equal(5, CardVisuals.HeadSlots(CardOf(w, "overview.gpu1")).Count());
+        Assert.Equal(2, CardVisuals.HeadSlots(CardOf(w, "overview.gpu2")).Count());   // the gauge variant: temperature, power
+
+        // a click on POWER (stat 1) opens the readings; Fans ▸ AIO pump shows the AIO pump there
+        var power = CardVisuals.HeadSlots(CardOf(w, "overview.cpu")).ElementAt(1);
+        var menu = w.AddMenuFor(power);
+        Assert.NotNull(menu);
+        Assert.Contains("Default (CPU package)", Headers(menu!));
+        Click(Item(Item(menu!, "Fans"), "AIO pump"));
+        var cpu = CardOf(w, "overview.cpu");
+        Assert.Equal("fan.aio", cpu.Card.HeadAt(1));
+        Assert.Contains(cpu.Children.OfType<FrameworkElement>().SelectMany(Descendants).OfType<StatTile>(), t => t.Def!.Id == "fan.aio");
+
+        // right-click ▸ Canvas on the RAM stat: the same readings; choose GPU 1 VRAM
+        var ram = CardVisuals.HeadSlots(cpu).ElementAt(2);
+        Assert.Equal("CPU stat", (string)CanvasMenu(w, ram).Items.OfType<MenuItem>().First().Header);
+        Click(Item(Item(CanvasMenu(w, ram), "Memory"), "GPU 1 VRAM used"));
+        Assert.Equal("gpu1.vram", CardOf(w, "overview.cpu").Card.HeadAt(2));
+
+        // lock: kept after a restart; unlock and put POWER back to its default
+        LockItem(w).IsChecked = true;
+        var after = Open();
+        Assert.Equal(["temp.cpu", "fan.aio", "gpu1.vram"], Enumerable.Range(0, 3).Select(i => CardOf(after, "overview.cpu").Card.HeadAt(i)));
+        LockItem(after).IsChecked = false;
+        Click(Item(CanvasMenu(after, CardVisuals.HeadSlots(CardOf(after, "overview.cpu")).ElementAt(1)), "Default (CPU package)"));
+        Assert.Equal("cpu.power", CardOf(after, "overview.cpu").Card.HeadAt(1));
+
+        // Empty clears a stat: a dashed placeholder while unlocked (click it to fill it again), nothing once locked
+        Assert.Empty(CardOf(after, "overview.cpu").Children.OfType<FrameworkElement>().SelectMany(Descendants).OfType<FreeCell>());
+        Click(Item(after.AddMenuFor(CardVisuals.HeadSlots(CardOf(after, "overview.cpu")).ElementAt(0))!, "Empty"));
+        var cleared = CardOf(after, "overview.cpu");
+        Assert.Equal(HeadStats.Cleared, cleared.Card.HeadAt(0));
+        Assert.Single(cleared.Children.OfType<FrameworkElement>().SelectMany(Descendants).OfType<FreeCell>());
+        Assert.DoesNotContain(cleared.Children.OfType<FrameworkElement>().SelectMany(Descendants).OfType<TextBlock>(), t => t.Text == "CPU TEMP");
+        Assert.True(Item(after.AddMenuFor(CardVisuals.HeadSlots(cleared).ElementAt(0))!, "Empty").IsChecked);
+        LockItem(after).IsChecked = true;
+        var third = Open();
+        Assert.Equal(HeadStats.Cleared, CardOf(third, "overview.cpu").Card.HeadAt(0));
+        Assert.Empty(CardOf(third, "overview.cpu").Children.OfType<FrameworkElement>().SelectMany(Descendants).OfType<FreeCell>());
+        third.Close();
+        foreach (var x in new[] { w, after }) x.Close();
+    });
+
+    [Fact]
+    public void Drive_overview_has_editable_3_by_7_slots_and_persists_readings() => TestUi.Run(() =>
+    {
+        var w = Open();
+        Click(CellSizeItem(w, "Extra small"));
+        Click(Item(Item(Item(CanvasMenu(w, CellAt(w, 0, 0)), "Add card"), "Overviews"), "Drive overview (3×7)"));
+        Refresh(w);
+        var bindingFrame = new DispatcherFrame();
+        w.Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() => bindingFrame.Continue = false));
+        Dispatcher.PushFrame(bindingFrame);
+        var card = CardOf(w, "overview.drives");
+        Assert.Equal((3, 7), (card.Card.W, card.Card.H));
+        var slots = CardVisuals.HeadSlots(card).ToArray();
+        Assert.Equal(21, slots.Length);
+        var geometry = w.Panel.Geometry.Grid;
+        Assert.All(slots, slot =>
+        {
+            Assert.Equal(geometry.CellW, slot.Width, 2);
+            Assert.Equal(geometry.CellH, slot.Height, 2);
+        });
+        Assert.Equal(geometry.CellW + GridGeometry.Gap, Canvas.GetLeft(slots[1]) - Canvas.GetLeft(slots[0]), 2);
+        Assert.Equal(geometry.CellH + GridGeometry.Gap, Canvas.GetTop(slots[3]) - Canvas.GetTop(slots[0]), 2);
+        var defaults = card.Children.OfType<FrameworkElement>().SelectMany(Descendants).OfType<BarItem>().ToArray();
+        Assert.Equal([
+            "drive1.used", "drive1.free", "drive1.temp", "drive1.read", "drive1.write",
+            "drive2.used", "drive2.free", "drive2.temp", "drive2.read", "drive2.write",
+        ], defaults.Select(item => item.Def!.Id));
+        Assert.All(defaults, item =>
+        {
+            Assert.Same(((MainViewModel)w.Panel.DataContext).Snapshot, item.Snapshot);
+        });
+        var viewModel = (MainViewModel)w.Panel.DataContext;
+        var updatedSnapshot = viewModel.Snapshot with { Drive1 = new DriveReading(UsedPercent: 73) };
+        viewModel.Snapshot = updatedSnapshot;
+        Assert.All(defaults, item => Assert.Same(updatedSnapshot, item.Snapshot));
+        Assert.Contains(defaults[0].Children.OfType<TextBlock>().Single().Inlines.OfType<Run>(),
+            run => run.Text.StartsWith("73"));
+        Assert.Equal(11, card.Children.OfType<FrameworkElement>().SelectMany(Descendants).OfType<FreeCell>().Count());
+        Click(Item(Item(w.AddMenuFor(slots[0])!, "Storage"), "990 PRO read"));
+        card = CardOf(w, "overview.drives");
+        Assert.Equal("drive1.read", card.Card.HeadAt(0));
+        Assert.Contains(card.Children.OfType<FrameworkElement>().SelectMany(Descendants).OfType<BarItem>(), item => item.Def?.Id == "drive1.read");
+        Click(Item(Item(Item(CanvasMenu(w, card), "Size"), "7 rows"), "9×7"));
+        card = CardOf(w, "overview.drives");
+        Click(Item(Item(Item(CanvasMenu(w, card), "Size"), "7 rows"), "3×7"));
+        card = CardOf(w, "overview.drives");
+        Assert.Equal((3, 7), (card.Card.W, card.Card.H));
+        Assert.Equal("drive1.read", card.Card.HeadAt(0));
+        Click(Item(w.AddMenuFor(CardVisuals.HeadSlots(card).ElementAt(1))!, "Empty"));
+        card = CardOf(w, "overview.drives");
+        Assert.Equal(HeadStats.Cleared, card.Card.HeadAt(1));
+        var lastSlot = CardVisuals.HeadSlots(card).Last();
+        Click(Item(Item(w.AddMenuFor(lastSlot)!, "Temperatures"), "MP700 PRO"));
+        Assert.Equal("drive2.temp", CardOf(w, "overview.drives").Card.HeadAt(20));
+        LockItem(w).IsChecked = true;
+        var after = Open();
+        var saved = CardOf(after, "overview.drives");
+        Assert.Equal("drive1.read", saved.Card.HeadAt(0));
+        Assert.Equal(HeadStats.Cleared, saved.Card.HeadAt(1));
+        Assert.Equal("drive2.temp", saved.Card.HeadAt(20));
+        Assert.Empty(saved.Children.OfType<FrameworkElement>().SelectMany(Descendants).OfType<FreeCell>());
+        after.Close();
+        w.Close();
+    });
+
+    static IEnumerable<DependencyObject> Descendants(DependencyObject d) =>
+        new[] { d }.Concat(LogicalTreeHelper.GetChildren(d).OfType<DependencyObject>().SelectMany(Descendants));
+
+    [Fact]
+    public void Layout_presets_replace_the_layout_and_are_saved_on_lock() => TestUi.Run(() =>
+    {
+        var w = Open();
+        var presets = Item(CanvasMenu(w), "Layout presets");
+        Assert.True(presets.IsEnabled);
+        Assert.Equal(LayoutPresets.All.Select(p => p.Name), Headers(presets));
+        Assert.All(presets.Items.OfType<MenuItem>(), i => Assert.False(string.IsNullOrWhiteSpace(i.ToolTip as string)));
+
+        // AI server: its bars and cards at once
+        Click(Item(Item(CanvasMenu(w), "Layout presets"), "AI server"));
+        var ai = LayoutPresets.All.Single(p => p.Id == "ai-server");
+        var aiGrid = ai.On(CellSize.Medium);
+        Assert.Equal(aiGrid.Cards.Select(c => (c.Content, c.Col, c.Row, c.W, c.H)), w.Panel.Cards.Select(c => (c.Card.Content, c.Card.Col, c.Card.Row, c.Card.W, c.Card.H)));
+        Assert.Equal(aiGrid.Cards[0].Inner, w.Panel.Cards.First().Card.Inner);   // the header separator's readings
+
+        // Overclocking: a separator at the top and one at the bottom, three overviews between them; kept after lock and restart
+        Click(Item(Item(CanvasMenu(w), "Layout presets"), "Overclocking"));
+        Assert.Equal([0, 4], w.Panel.SeparatorViews.Select(v => v.Card.Row));
+        Assert.Equal(["overview.cpu", "overview.gpu1", "overview.gpu2"], w.Panel.Cards.Where(c => !c.Card.IsSeparator).Select(c => c.Card.Content));
+        LockItem(w).IsChecked = true;
+        var after = Open();
+        Assert.Equal(["overview.cpu", "overview.gpu1", "overview.gpu2"], after.Panel.Cards.Where(c => !c.Card.IsSeparator).Select(c => c.Card.Content));
+        var footer = after.Panel.Grid.Cards.Single(c => c.IsSeparator && c.Row == 4);
+        Assert.Equal("gpu2.limit", footer.Inner!.Single(r => r.Covers(12, 0)).Content);   // 5th of 6, columns 13–15
+
+        // locked: disabled
+        Assert.False(Item(CanvasMenu(after), "Layout presets").IsEnabled);
+        foreach (var x in new[] { w, after }) x.Close();
+    });
+
+    [Fact]
+    public void Cards_are_resized_from_their_edges_and_corners() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([new("temp.tctl", 5, 2, 2, 2), new("temp.vrm", 10, 2, 2, 2)])).Save(FilePath);
+        var w = Open();
+        var g = w.Panel.Geometry.Grid;
+        Assert.Equal(8 * 2, w.Panel.Grips.Count());   // eight grips per card while unlocked
+        Point Line(int col, int row) => new(g.Area.X + col * (g.CellW + 6) - 3, g.Area.Y + row * (g.CellH + 6) - 3);
+
+        // Right edge two columns further: 4×2.
+        w.Panel.BeginResize(CardOf(w, "temp.tctl"), ResizeEdge.Right);
+        w.Panel.ResizeTo(Line(9, 0));
+        w.Panel.DropResize();
+        Assert.Equal(new GridCard("temp.tctl", 5, 2, 4, 2), CardOf(w, "temp.tctl").Card);
+
+        // Top-left corner up and left by one: the card moves and grows.
+        w.Panel.BeginResize(CardOf(w, "temp.tctl"), ResizeEdge.Left | ResizeEdge.Top);
+        w.Panel.ResizeTo(Line(4, 1));
+        w.Panel.DropResize();
+        Assert.Equal(new GridCard("temp.tctl", 4, 1, 5, 3), CardOf(w, "temp.tctl").Card);
+
+        // Right edge over temp.vrm: refused, the card keeps its size.
+        w.Panel.BeginResize(CardOf(w, "temp.tctl"), ResizeEdge.Right);
+        w.Panel.ResizeTo(Line(12, 0));
+        w.Panel.DropResize();
+        Assert.Equal(new GridCard("temp.tctl", 4, 1, 5, 3), CardOf(w, "temp.tctl").Card);
+
+        // Locked: no grips.
+        LockItem(w).IsChecked = true;
+        Assert.Empty(w.Panel.Grips);
+        w.Close();
+    });
+
+    [Fact]
+    public void Legacy_reading_separators_remain_editable_without_empty_cell_placeholders() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([
+            new("overview.cpu", 0, 0, 6, 5),
+            new(Separators.Horizontal, 6, 0, 10, 1, Inner: [new("sys.clock", 0, 0, 4, 1)]),
+            new(Separators.Vertical, 16, 2, 2, 3, Inner: [new("temp.tctl", 0, 0, 2, 2)]),
+        ])).Save(FilePath);
+        var w = Open();
+        Assert.Equal((18, 5), (w.Panel.Geometry.Grid.Columns, w.Panel.Geometry.Grid.Rows));
+
+        var sep = w.Panel.SeparatorViews.Single(separator => separator.Card.IsHorizontal);
+        Assert.Equal(new GridCard(Separators.Horizontal, 6, 0, 10, 1), sep.Card with { Inner = null });
+        Assert.Empty(sep.Children.OfType<FreeCell>());
+        Assert.Equal("sys.clock", sep.Children.OfType<BarItem>().Single().Def!.Id);
+        Assert.Equal(2, w.Panel.SeparatorViews.Count());
+
+        // Existing readings and their old separator containers remain usable.
+        var g = w.Panel.Geometry.Grid;
+        var four = g.Rect(sep.Card.Col, 0, 4, 1);
+        w.Panel.BeginResize(sep, ResizeEdge.Right, 0);
+        w.Panel.ResizeTo(new Point(four.Right - 2, four.Y + 10));
+        w.Panel.DropResize();
+        Assert.Equal([new GridCard("sys.clock", 0, 0, 4, 1)], w.Panel.SeparatorViews.Single(separator => separator.Card.IsHorizontal).Card.Inner);
+
+        w.Panel.BeginDrag(w.Panel.SeparatorViews.Single(separator => separator.Card.IsHorizontal));
+        w.Panel.PreviewAt(6, 4);
+        w.Panel.DropCard();
+        Assert.Equal((6, 4), (w.Panel.SeparatorViews.Single(separator => separator.Card.IsHorizontal).Card.Col, w.Panel.SeparatorViews.Single(separator => separator.Card.IsHorizontal).Card.Row));
+        Assert.Equal([new GridCard("temp.tctl", 0, 0, 2, 2)], w.Panel.SeparatorViews.Single(x => !x.Card.IsHorizontal).Card.Inner);
+
+        // A separator's menu: its name, Size and Remove (no Show).
+        Assert.Equal(["Horizontal separator", "Fill with", "Clear readings", "Size", "Plain (no colour line)", "Duplicate", "Remove", "Lock panel"], Headers(CanvasMenu(w, w.Panel.SeparatorViews.First())).Take(8));
+
+        // Plain: the colour line goes, the readings stay
+        static int Lines(CardView v) => v.Children.OfType<System.Windows.Shapes.Rectangle>().Count(r => r.Fill is System.Windows.Media.LinearGradientBrush);
+        Assert.Equal(1, Lines(w.Panel.SeparatorViews.First()));
+        Click(Item(CanvasMenu(w, w.Panel.SeparatorViews.First()), "Plain (no colour line)"));
+        Assert.True(w.Panel.SeparatorViews.First().Card.Plain);
+        Assert.Equal(0, Lines(w.Panel.SeparatorViews.First()));
+        Assert.Equal("sys.clock", w.Panel.SeparatorViews.First().Children.OfType<BarItem>().Single().Def!.Id);
+        Assert.True(Item(CanvasMenu(w, w.Panel.SeparatorViews.First()), "Plain (no colour line)").IsChecked);
+
+        // Lock and restart: legacy readings are retained, with no free-cell placeholders.
+        LockItem(w).IsChecked = true;
+        var after = Open();
+        Assert.Equal(2, after.Panel.SeparatorViews.Count());
+        Assert.All(after.Panel.SeparatorViews, s => Assert.Empty(s.Children.OfType<FreeCell>()));
+        Assert.Equal("sys.clock", after.Panel.SeparatorViews.First().Children.OfType<BarItem>().Single().Def!.Id);
+        Assert.Null(PanelSettings.Load(FilePath).Bars);   // saved as separators, no bars
+        foreach (var x in new[] { w, after }) x.Close();
+    });
+
+    [Fact]
+    public void Bars_saved_by_the_previous_version_become_separators() => TestUi.Run(() =>
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(FilePath, """
+            { "locked": true, "gridVersion": 2, "cellSize": "medium",
+              "bars": { "header": true, "side": "Right", "headerItems": [ { "id": "sys.clock", "col": 15, "w": 3 } ] },
+              "grid": { "cards": [ { "content": "temp.tctl", "col": 0, "row": 0, "w": 2, "h": 2 } ] } }
+            """);
+        var w = Open();
+        var seps = w.Panel.SeparatorViews.Select(v => v.Card).ToList();
+        Assert.Equal(new GridCard(Separators.Horizontal, 0, 0, 18, 1), seps[0] with { Inner = null });
+        Assert.Equal([new GridCard("sys.clock", 15, 0, 3, 1)], seps[0].Inner);
+        Assert.Single(seps);
+        Assert.Equal([new GridLine(false, 16, 1, 4)], w.Panel.Grid.Lines);
+        Assert.Equal(new GridCard("temp.tctl", 0, 1, 2, 2), CardOf(w, "temp.tctl").Card);   // moved past the header
+        w.Close();
+    });
+
+    [Fact]
+    public void One_Canvas_menu_holds_every_canvas_action() => TestUi.Run(() =>
+    {
+        var w = Open();
+        // Top level: Canvas first, no separate Lock or Layout items.
+        var top = Headers(w.ContextMenu);
+        Assert.Equal("Canvas", top[0]);
+        Assert.DoesNotContain("Lock panel", top);
+        Assert.DoesNotContain("Layout", top);
+
+        // Background: lock, layouts, bars; no element section.
+        Assert.Equal(["Lock panel", "Undo", "Redo", "Default layout", "Blank canvas", "Layout presets", "My layouts", "Fill empty space with", "Flip layout", "Cell size", "Temperatures in °F", "Network in Mbit/s", "Show peak markers", "24-hour clock", "Brightness"], Headers(CanvasMenu(w)));
+
+        // Free cell: only cards and movable gap lines can be added.
+        Assert.Equal(["Free cell", "Add card", "Add horizontal line", "Add vertical line", "Lock panel"], Headers(CanvasMenu(w, CellAt(w, 0, 0))).Take(5));
+
+        // Card: its name, then Show, Size, Remove.
+        Click(Item(CanvasMenu(w), "Default layout"));
+        Assert.Equal(["GPU 1 card", "Show", "Size", "Plain (no background)", "Duplicate", "Remove", "Lock panel"], Headers(CanvasMenu(w, CardOf(w, "overview.gpu1"))).Take(7));
+
+        // A reading in a separator: "Placeholder", the reading groups, Empty.
+        var header = w.Panel.SeparatorViews.Single();
+        var uptime = header.Children.OfType<BarItem>().First();
+        var bar = Headers(CanvasMenu(w, uptime));
+        Assert.Equal("Placeholder", bar[0]);
+        Assert.Contains("Other", bar);
+        Assert.Contains("Empty", bar);
+        Click(Item(CanvasMenu(w, uptime), "Empty"));
+        Assert.DoesNotContain(w.Panel.Grid.Cards[0].Inner!, r => r.Content == "sys.uptime");
+        w.Close();
+    });
+
+    [Fact]
+    public void Adding_where_not_even_2x1_fits_does_nothing() => TestUi.Run(() =>
+    {
+        var w = Open();
+        Click(Item(Item(Item(CanvasMenu(w, CellAt(w, 17, 0)), "Add card"), "Temperatures"), "CPU Tctl"));
+        Assert.Empty(w.Panel.Cards);
+        Click(Item(Item(Item(CanvasMenu(w, CellAt(w, 16, 4)), "Add card"), "Temperatures"), "CPU Tctl"));
+        Assert.Equal(new GridCard("temp.tctl", 16, 4, 2, 1), w.Panel.Cards.Single().Card);   // fell back to 2×1
+        Assert.Equal("line", w.Panel.Cards.Single().Variant.Name);
+        w.Close();
+    });
+
+    [Fact]
+    public void A_grid_saved_on_the_former_large_cells_is_converted_once() => TestUi.Run(() =>
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(FilePath, """
+            { "locked": true, "bars": { "header": true },
+              "grid": { "cards": [ { "content": "overview.cpu", "col": 0, "row": 0, "w": 3, "h": 2 },
+                                   { "content": "fan.aio", "col": 0, "row": 2, "w": 1, "h": 1 } ] } }
+            """);
+        var w = Open();
+        Assert.Equal(new GridCard("overview.cpu", 0, 1, 6, 3), CardOf(w, "overview.cpu").Card);   // under the header separator
+        Assert.Equal(new GridCard("fan.aio", 0, 4, 2, 1), CardOf(w, "fan.aio").Card);   // rows scaled to the 4 rows under the header
+        lock (PcStatDisplay.Services.Log.Recent) Assert.Contains(PcStatDisplay.Services.Log.Recent, l => l.Contains("former 9 × 3"));
+
+        // Unlock and lock again: saved with the new cell version, so a restart doesn't convert again.
+        LockItem(w).IsChecked = false;
+        LockItem(w).IsChecked = true;
+        Assert.Contains("gridVersion", File.ReadAllText(FilePath));
+        var again = Open();
+        Assert.Equal(new GridCard("overview.cpu", 0, 1, 6, 3), CardOf(again, "overview.cpu").Card);
+        foreach (var x in new[] { w, again }) x.Close();
+    });
+
+    [Fact]
+    public void Dragging_a_card_moves_it_only_where_it_fits() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([new("temp.tctl", 0, 0, 2, 2), new("temp.vrm", 2, 0, 2, 2)])).Save(FilePath);
+        var w = Open();
+
+        // Onto temp.vrm: refused, the card stays.
+        w.Panel.BeginDrag(CardOf(w, "temp.tctl"));
+        w.Panel.PreviewAt(2, 0);
+        w.Panel.DropCard();
+        Assert.Equal((0, 0), (CardOf(w, "temp.tctl").Card.Col, CardOf(w, "temp.tctl").Card.Row));
+
+        // Onto a free cell: moved.
+        w.Panel.BeginDrag(CardOf(w, "temp.tctl"));
+        w.Panel.PreviewAt(5, 2);
+        w.Panel.DropCard();
+        Assert.Equal((5, 2), (CardOf(w, "temp.tctl").Card.Col, CardOf(w, "temp.tctl").Card.Row));
+        w.Close();
+    });
+
+    [Fact]
+    public void Lock_saves_and_a_restart_while_unlocked_shows_the_last_locked_grid() => TestUi.Run(() =>
+    {
+        var w = Open();
+        Click(Item(CanvasMenu(w), "Default layout"));
+        Click(Item(CanvasMenu(w, CardOf(w, "overview.gpu2")), "Remove"));
+        Assert.Equal(2, CardCount(w));
+
+        // Not locked yet: a restart shows the blank canvas again.
+        var before = Open();
+        Assert.Empty(before.Panel.Cards);
+        before.Close();
+
+        // Lock: saved. A restart shows the edited grid, locked: no free cells, no card menus, Layout disabled.
+        LockItem(w).IsChecked = true;
+        Assert.True(PanelSettings.Load(FilePath).Locked);
+        var after = Open();
+        Assert.True(after.Panel.Locked);
+        Assert.Equal(2, CardCount(after));
+        Assert.Empty(after.Panel.FreeCells);
+        // Locked: Canvas on a card shows no card actions, and the layout and bar items are disabled.
+        var lockedCanvas = CanvasMenu(after, after.Panel.Cards.First());
+        Assert.Equal("Lock panel", Headers(lockedCanvas)[0]);
+        Assert.True(LockItem(after).IsChecked);
+        Assert.False(Item(lockedCanvas, "Default layout").IsEnabled);
+        Assert.False(Item(lockedCanvas, "Cell size").IsEnabled);
+
+        // Unlock, change, restart without locking: the last locked grid comes back, unlocked.
+        LockItem(after).IsChecked = false;
+        Assert.Equal(24, after.Panel.FreeCells.Count());   // GPU 2's 6×4 cells
+        Click(Item(CanvasMenu(after), "Blank canvas"));
+        var again = Open();
+        Assert.False(again.Panel.Locked);
+        Assert.Equal(2, CardCount(again));
+        Assert.Single(again.Panel.SeparatorViews);   // the header bar was saved too
+        foreach (var x in new[] { w, after, again }) x.Close();
+    });
+
+    [Fact]
+    public void Reset_puts_everything_back_to_the_defaults() => TestUi.Run(() =>
+    {
+        new PanelSettings(Locked: true, Monitor: new SavedMonitor(@"\\.\DISPLAY2", -1920, 0, 1920, 1080),
+            Position: new SavedPoint(-1900, 20), PortraitTurnLeft: true,
+            Orientations: [new SavedOrientation("path", @"\\.\DISPLAY3", 1)], Grid: CardGrid.Empty).Save(FilePath);
+        var w = Open();
+        Assert.True(w.Panel.Locked);
+        Assert.Empty(w.Panel.Cards);
+
+        // Enabled while locked; the second click in the submenu resets.
+        var reset = Item(w.ContextMenu, "Reset panel");
+        Open(w.ContextMenu);
+        Assert.True(reset.IsEnabled);
+        Click(Item(reset, "Reset layout, position and settings"));
+
+        Assert.Equal(PanelSettings.Default, PanelSettings.Load(FilePath));
+        Assert.False(w.Panel.Locked);
+        Assert.Empty(w.Panel.Cards);   // the blank canvas
+        Assert.Equal(90, w.Panel.FreeCells.Count());
+        var restarted = Open();
+        Assert.Empty(restarted.Panel.Cards);
+        foreach (var x in new[] { w, restarted }) x.Close();
+    });
+
+    [Fact]
+    public void A_saved_grid_with_unknown_or_overlapping_cards_drops_them() => TestUi.Run(() =>
+    {
+        var grid = new CardGrid([new("from.a.newer.version", 0, 0, 1, 1), new("temp.tctl", 1, 0, 2, 1), new("temp.vrm", 2, 0, 1, 1)]);
+        new PanelSettings(Locked: true, Grid: grid).Save(FilePath);
+        var w = Open();
+        Assert.Equal(["temp.tctl"], w.Panel.Cards.Select(c => c.Card.Content));
+        w.Close();
+    });
+
+    static MenuItem CellSizeItem(MainWindow w, string label) => Item(Item(CanvasMenu(w), "Cell size"), label);
+
+    [Fact]
+    public void Cell_size_rebuilds_the_placeholders_and_is_saved_on_lock() => TestUi.Run(() =>
+    {
+        var w = Open();
+        Assert.Equal(["Extra small", "Small", "Medium", "Large", "Extra large"], Headers(Item(CanvasMenu(w), "Cell size")));
+        Assert.True(CellSizeItem(w, "Medium").IsChecked);
+
+        // Large on the blank canvas: 14 × 4 larger placeholders over the whole surface (no bars).
+        Click(CellSizeItem(w, "Large"));
+        Assert.Equal(CellSize.Large, w.Panel.Geometry.Grid.Size);
+        Assert.Equal((14, 4), (w.Panel.Geometry.Grid.Columns, w.Panel.Geometry.Grid.Rows));
+        Assert.Equal(56, w.Panel.FreeCells.Count());
+        Assert.All(w.Panel.FreeCells, f => Assert.True(f.Width >= 80 && f.Height >= 80, $"{f.Width} × {f.Height}"));
+        Assert.True(CellSizeItem(w, "Large").IsChecked);
+        Assert.False(CellSizeItem(w, "Medium").IsChecked);
+
+        // A reading added on Large cells takes its converted default size (2×2).
+        Click(Item(Item(Item(CanvasMenu(w, CellAt(w, 0, 0)), "Add card"), "Temperatures"), "CPU Tctl"));
+        Assert.Equal((2, 2), (CardOf(w, "temp.tctl").Card.W, CardOf(w, "temp.tctl").Card.H));
+
+        // Not saved until locked: a restart shows Medium.
+        var before = Open();
+        Assert.Equal(CellSize.Medium, before.Panel.Geometry.Grid.Size);
+        before.Close();
+
+        // Lock, restart: Large kept, with the card, and checked in the menu (disabled while locked).
+        LockItem(w).IsChecked = true;
+        Assert.Contains("\"cellSize\": \"large\"", File.ReadAllText(FilePath));
+        var after = Open();
+        Assert.Equal(CellSize.Large, after.Panel.Geometry.Grid.Size);
+        Assert.Equal(new GridCard("temp.tctl", 0, 0, 2, 2) { CellSize = CellSize.Large }, CardOf(after, "temp.tctl").Card);
+        Assert.False(Item(CanvasMenu(after), "Cell size").IsEnabled);
+        Assert.True(CellSizeItem(after, "Large").IsChecked);
+        foreach (var x in new[] { w, after }) x.Close();
+    });
+
+    [Fact]
+    public void Cards_are_converted_when_the_cell_size_changes() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([new("temp.tctl", 0, 0, 2, 2)])).Save(FilePath);
+        var w = Open();
+        Click(CellSizeItem(w, "Large"));
+        Assert.Equal(new GridCard("temp.tctl", 0, 0, 2, 2) { CellSize = CellSize.Large }, CardOf(w, "temp.tctl").Card);
+        Assert.Equal((14, 4), (w.Panel.Geometry.Grid.Columns, w.Panel.Geometry.Grid.Rows));
+        lock (PcStatDisplay.Services.Log.Recent) Assert.Contains(PcStatDisplay.Services.Log.Recent, l => l.Contains("from Medium to Large"));
+
+        // The smallest card on Small cells is 3×2: the Size menu starts there.
+        Click(CellSizeItem(w, "Small"));
+        var size = Item(CanvasMenu(w, CardOf(w, "temp.tctl")), "Size");
+        Assert.Equal("2 rows", (string)size.Items.OfType<MenuItem>().First().Header);
+        Assert.Equal("3×2", (string)size.Items.OfType<MenuItem>().First().Items.OfType<MenuItem>().First().Header);
+        w.Close();
+    });
+
+    [Fact]
+    public void Default_layout_and_presets_keep_the_cell_size() => TestUi.Run(() =>
+    {
+        var w = Open();
+        Click(CellSizeItem(w, "Large"));
+        Click(Item(CanvasMenu(w), "Default layout"));
+        Assert.Equal(CellSize.Large, w.Panel.Geometry.Grid.Size);
+        Assert.NotEmpty(w.Panel.Cards);
+        Assert.All(w.Panel.Cards, c => Assert.True(w.Panel.Grid.InBounds(c.Card), $"{c.Card}"));
+        Click(Item(Item(CanvasMenu(w), "Layout presets"), "Gaming"));
+        Assert.Equal(CellSize.Large, w.Panel.Geometry.Grid.Size);
+        Assert.NotEmpty(w.Panel.Cards);
+        Click(Item(CanvasMenu(w), "Blank canvas"));
+        Assert.Equal(CellSize.Large, w.Panel.Geometry.Grid.Size);
+        w.Close();
+    });
+
+    [Fact]
+    public void Settings_without_or_with_an_unknown_cell_size_load_on_Medium() => TestUi.Run(() =>
+    {
+        Directory.CreateDirectory(_dir);
+        File.WriteAllText(FilePath, """
+            { "locked": true, "gridVersion": 2, "bars": { "header": true },
+              "grid": { "cards": [ { "content": "temp.tctl", "col": 16, "row": 3, "w": 2, "h": 1 } ] } }
+            """);
+        var w = Open();
+        Assert.Equal(CellSize.Medium, w.Panel.Geometry.Grid.Size);
+        Assert.Equal(new GridCard("temp.tctl", 16, 4, 2, 1), CardOf(w, "temp.tctl").Card);   // moved past the header separator
+        w.Close();
+
+        File.WriteAllText(FilePath, """
+            { "locked": true, "gridVersion": 2, "cellSize": "huge", "grid": { "cards": [] } }
+            """);
+        var unknown = Open();
+        Assert.Equal(CellSize.Medium, unknown.Panel.Geometry.Grid.Size);
+        lock (PcStatDisplay.Services.Log.Recent) Assert.Contains(PcStatDisplay.Services.Log.Recent, l => l.Contains("Unknown cell size \"huge\""));
+        unknown.Close();
+    });
+
+    [Fact]
+    public void Cards_beyond_the_Medium_grid_load_on_Small_cells() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([new("temp.tctl", 20, 4, 3, 2)]), CellSize: "small").Save(FilePath);
+        var w = Open();
+        Assert.Equal(CellSize.Small, w.Panel.Geometry.Grid.Size);
+        Assert.Equal(new GridCard("temp.tctl", 20, 4, 3, 2) { CellSize = CellSize.Small }, CardOf(w, "temp.tctl").Card);
+        w.Close();
+    });
+
+    [Fact]
+    public void A_card_can_be_plain() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([new("temp.tctl", 0, 0, 2, 2)])).Save(FilePath);
+        var w = Open();
+        static Border Box(CardView c) => c.Children.OfType<Border>().First();
+        Assert.NotEqual(System.Windows.Media.Brushes.Transparent, Box(CardOf(w, "temp.tctl")).Background);
+
+        // Canvas ▸ card ▸ Plain: no background, border or tint; still a card that can be dragged and resized
+        var plain = Item(CanvasMenu(w, CardOf(w, "temp.tctl")), "Plain (no background)");
+        Assert.False(plain.IsChecked);
+        Click(plain);
+        var card = CardOf(w, "temp.tctl");
+        Assert.True(card.Card.Plain);
+        Assert.Equal(System.Windows.Media.Brushes.Transparent, Box(card).Background);
+        Assert.Equal(System.Windows.Media.Brushes.Transparent, Box(card).BorderBrush);
+        Assert.True(Item(CanvasMenu(w, card), "Plain (no background)").IsChecked);
+        Assert.NotEmpty(w.Panel.Grips);
+
+        // saved on lock; written only when set
+        LockItem(w).IsChecked = true;
+        Assert.Contains("\"plain\": true", File.ReadAllText(FilePath));
+        var after = Open();
+        Assert.True(CardOf(after, "temp.tctl").Card.Plain);
+
+        // back to the usual style
+        LockItem(after).IsChecked = false;
+        Click(Item(CanvasMenu(after, CardOf(after, "temp.tctl")), "Plain (no background)"));
+        Assert.False(CardOf(after, "temp.tctl").Card.Plain);
+        foreach (var x in new[] { w, after }) x.Close();
+    });
+
+    [Fact]
+    public void A_card_can_be_duplicated() => TestUi.Run(() =>
+    {
+        var head = new List<string?> { "temp.vrm" };
+        new PanelSettings(Grid: new CardGrid([new("overview.cpu", 0, 0, 8, 4, null, head, [new("temp.tctl", 6, 0, 2, 2)]) { Plain = true }])).Save(FilePath);
+        var w = Open();
+        Click(Item(CanvasMenu(w, CardOf(w, "overview.cpu")), "Duplicate"));
+        var copies = w.Panel.Cards.Where(c => c.Card.Content == "overview.cpu").Select(c => c.Card).ToList();
+        Assert.Equal(2, copies.Count);
+        Assert.Equal((8, 0), (copies[1].Col, copies[1].Row));   // the first place of the same size after the original
+        Assert.Equal(copies[0] with { Col = 8 }, copies[1]);       // same size, style, head stats and readings
+        // no room for a third 8×4 card on the 18 × 5 grid: Duplicate is greyed out
+        Assert.False(Item(CanvasMenu(w, w.Panel.Cards.First()), "Duplicate").IsEnabled);
+        w.Close();
+    });
+
+    [Fact]
+    public void Layouts_can_be_saved_in_slots_and_loaded_back() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([new("temp.tctl", 0, 0, 2, 2) { Plain = true }])).Save(FilePath);
+        var w = Open();
+        MenuItem Slot(MainWindow x, int n) => Item(CanvasMenu(x), "My layouts").Items.OfType<MenuItem>().ElementAt(n);
+        string? previousName = null;
+        void SaveWithName(int slot, string name, bool cancel = false)
+        {
+            w.Dispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() =>
+            {
+                var dialog = Application.Current.Windows.OfType<Window>().Single(window => window.Title == "Save layout");
+                var content = (StackPanel)dialog.Content;
+                var input = content.Children.OfType<TextBox>().Single();
+                previousName = input.Text;
+                input.Text = name;
+                if (cancel) dialog.DialogResult = false;
+                else content.Children.OfType<StackPanel>().Single().Children.OfType<Button>()
+                    .Single(button => (string)button.Content == "Save").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            }));
+            Click(Item(Slot(w, slot), "Save current layout here"));
+        }
+        Assert.Equal("Slot 1 (empty)", (string)Slot(w, 0).Header);
+        Assert.False(Item(Slot(w, 0), "Load").IsEnabled);
+
+        // on Large cells, with a movable horizontal line: saved in slot 1 at once
+        Click(CellSizeItem(w, "Large"));
+        Click(Item(CanvasMenu(w, CellAt(w, 4, 0)), "Add horizontal line"));
+        var layout = w.Panel.Grid;
+        SaveWithName(0, "  Gaming  ");
+        Assert.StartsWith("Slot 1: Gaming — 1 cards, Large, ", (string)Slot(w, 0).Header);
+        Assert.Equal("Gaming", PanelSettings.Load(FilePath).LayoutAt(0)!.Name);
+        SaveWithName(0, "Changed", cancel: true);
+        Assert.Equal("Gaming", previousName);
+        Assert.Equal("Gaming", PanelSettings.Load(FilePath).LayoutAt(0)!.Name);
+        SaveWithName(0, "Office");
+        Assert.Equal("Gaming", previousName);
+        Assert.Equal("Office", PanelSettings.Load(FilePath).LayoutAt(0)!.Name);
+        w.Close();
+        w = Open();
+        Assert.StartsWith("Slot 1: Office — 1 cards, Large, ", (string)Slot(w, 0).Header);
+
+        // blank canvas on Medium, then load slot 1: the same cards, separator and cell size
+        Click(CellSizeItem(w, "Medium"));
+        Click(Item(CanvasMenu(w), "Blank canvas"));
+        Assert.Empty(w.Panel.Cards);
+        Click(Item(Slot(w, 0), "Load"));
+        Assert.Equal(CellSize.Large, w.Panel.Geometry.Grid.Size);
+        Assert.Equal(layout.Cards, w.Panel.Grid.Cards);
+        Assert.Equal(layout.Lines, w.Panel.Grid.Lines);
+        Assert.True(CardOf(w, "temp.tctl").Card.Plain);
+
+        // locked: saving still works, loading doesn't
+        LockItem(w).IsChecked = true;
+        Assert.False(Item(Slot(w, 0), "Load").IsEnabled);
+        Assert.True(Item(Slot(w, 1), "Save current layout here").IsEnabled);
+        SaveWithName(1, "");
+        Assert.NotNull(PanelSettings.Load(FilePath).LayoutAt(1));
+        Assert.Null(PanelSettings.Load(FilePath).LayoutAt(1)!.Name);
+
+        // clear
+        Click(Item(Slot(w, 0), "Clear"));
+        Assert.Equal("Slot 1 (empty)", (string)Slot(w, 0).Header);
+        Assert.Null(PanelSettings.Load(FilePath).LayoutAt(0));
+        w.Close();
+    });
+
+    [Fact]
+    public void Layouts_saved_without_a_name_remain_available() => TestUi.Run(() =>
+    {
+        new PanelSettings().WithLayout(0, new SavedLayout(new CardGrid([]), "medium", DateTime.Now)).Save(FilePath);
+        Assert.DoesNotContain("\"name\"", File.ReadAllText(FilePath));
+        var w = Open();
+        var slot = Item(CanvasMenu(w), "My layouts").Items.OfType<MenuItem>().First();
+        Assert.StartsWith("Slot 1: 0 cards, Medium, ", (string)slot.Header);
+        Assert.True(Item(slot, "Load").IsEnabled);
+        w.Close();
+    });
+
+    [Fact]
+    public void Readings_placed_in_a_card_or_separator_can_be_cleared() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([
+            new("overview.cpu", 0, 0, 8, 4, Inner: [new("temp.tctl", 6, 0, 2, 2)]),
+            new(Separators.Horizontal, 0, 4, 18, 1, Inner: [new("sys.clock", 0, 0, 3, 1), new("sys.date", 3, 0, 3, 1)]),
+            new("temp.vrm", 8, 0, 2, 2)])).Save(FilePath);
+        var w = Open();
+        Assert.True(Item(CanvasMenu(w, CardOf(w, "overview.cpu")), "Clear readings").IsEnabled);
+        Click(Item(CanvasMenu(w, CardOf(w, "overview.cpu")), "Clear readings"));
+        Assert.Null(CardOf(w, "overview.cpu").Card.Inner);
+        Assert.False(Item(CanvasMenu(w, CardOf(w, "overview.cpu")), "Clear readings").IsEnabled);   // nothing left
+
+        Click(Item(CanvasMenu(w, w.Panel.SeparatorViews.Single()), "Clear readings"));
+        Assert.Empty(w.Panel.SeparatorViews);
+        Assert.Single(w.Panel.Grid.Lines!);
+
+        // a single-reading card has no readings to clear: no item
+        Assert.DoesNotContain("Clear readings", Headers(CanvasMenu(w, CardOf(w, "temp.vrm"))));
+        w.Close();
+    });
+
+    [Fact]
+    public void Canvas_edits_can_be_undone_and_redone() => TestUi.Run(() =>
+    {
+        var w = Open();
+        Assert.False(Item(CanvasMenu(w), "Undo").IsEnabled);
+        Click(Item(Item(Item(CanvasMenu(w, CellAt(w, 0, 0)), "Add card"), "Temperatures"), "CPU Tctl"));
+        Click(Item(CanvasMenu(w, CardOf(w, "temp.tctl")), "Plain (no background)"));
+        Click(CellSizeItem(w, "Large"));
+        Assert.Equal(CellSize.Large, w.Panel.Geometry.Grid.Size);
+
+        // a move that doesn't fit isn't an edit: nothing to undo for it
+        w.Panel.BeginDrag(CardOf(w, "temp.tctl"));
+        w.Panel.PreviewAt(13, 3);
+        w.Panel.DropCard();
+
+        Assert.True(w.Undo());                                   // the cell size
+        Assert.Equal(CellSize.Medium, w.Panel.Geometry.Grid.Size);
+        Assert.True(w.Undo());                                   // plain
+        Assert.False(CardOf(w, "temp.tctl").Card.Plain);
+        Assert.True(Item(CanvasMenu(w), "Redo").IsEnabled);
+        Assert.True(w.Redo());
+        Assert.True(CardOf(w, "temp.tctl").Card.Plain);
+        Click(Item(CanvasMenu(w), "Undo"));
+        Assert.True(w.Undo());                                   // the card itself
+        Assert.Empty(w.Panel.Cards);
+        Assert.False(w.Undo());                                  // nothing left
+        Assert.False(Item(CanvasMenu(w), "Undo").IsEnabled);
+
+        // a new edit drops what could be redone; locked, neither works
+        Click(Item(CanvasMenu(w), "Default layout"));
+        Assert.False(Item(CanvasMenu(w), "Redo").IsEnabled);
+        LockItem(w).IsChecked = true;
+        Assert.False(Item(CanvasMenu(w), "Undo").IsEnabled);
+        Assert.False(w.Undo());
+        w.Close();
+    });
+
+    [Fact]
+    public void The_selected_card_moves_with_the_arrow_keys() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([new("temp.tctl", 0, 0, 2, 2), new("temp.vrm", 4, 0, 2, 2)])).Save(FilePath);
+        var w = Open();
+        int Tctl() => w.Panel.Cards.Single(c => c.Card.Content == "temp.tctl").Index;
+        Assert.True(w.CardKey(Tctl(), System.Windows.Input.Key.Right, System.Windows.Input.ModifierKeys.None));
+        Assert.True(w.CardKey(Tctl(), System.Windows.Input.Key.Down, System.Windows.Input.ModifierKeys.None));
+        Assert.Equal((1, 1), (CardOf(w, "temp.tctl").Card.Col, CardOf(w, "temp.tctl").Card.Row));
+        // left edge and neighbours: a move that doesn't fit leaves it in place
+        w.CardKey(Tctl(), System.Windows.Input.Key.Left, System.Windows.Input.ModifierKeys.None);
+        w.CardKey(Tctl(), System.Windows.Input.Key.Left, System.Windows.Input.ModifierKeys.None);
+        Assert.Equal(0, CardOf(w, "temp.tctl").Card.Col);
+        w.CardKey(Tctl(), System.Windows.Input.Key.Up, System.Windows.Input.ModifierKeys.None);
+        w.CardKey(Tctl(), System.Windows.Input.Key.Right, System.Windows.Input.ModifierKeys.None);
+        w.CardKey(Tctl(), System.Windows.Input.Key.Right, System.Windows.Input.ModifierKeys.None);
+        w.CardKey(Tctl(), System.Windows.Input.Key.Right, System.Windows.Input.ModifierKeys.None);   // would overlap temp.vrm at column 5
+        Assert.Equal((2, 0), (CardOf(w, "temp.tctl").Card.Col, CardOf(w, "temp.tctl").Card.Row));
+        // Ctrl+D duplicates, Delete removes, Undo puts it back
+        Assert.True(w.CardKey(Tctl(), System.Windows.Input.Key.D, System.Windows.Input.ModifierKeys.Control));
+        Assert.Equal(2, w.Panel.Cards.Count(c => c.Card.Content == "temp.tctl"));
+        Assert.True(w.CardKey(w.Panel.Cards.First(c => c.Card.Content == "temp.vrm").Index, System.Windows.Input.Key.Delete, System.Windows.Input.ModifierKeys.None));
+        Assert.DoesNotContain(w.Panel.Cards, c => c.Card.Content == "temp.vrm");
+        Assert.True(w.Undo());
+        Assert.Contains(w.Panel.Cards, c => c.Card.Content == "temp.vrm");
+        Assert.False(w.CardKey(0, System.Windows.Input.Key.A, System.Windows.Input.ModifierKeys.None));
+        // locked: keys do nothing
+        LockItem(w).IsChecked = true;
+        Assert.False(w.CardKey(0, System.Windows.Input.Key.Right, System.Windows.Input.ModifierKeys.None));
+        w.Close();
+    });
+
+    [Fact]
+    public void The_panel_can_be_dimmed() => TestUi.Run(() =>
+    {
+        var w = Open();
+        Assert.Equal(1, w.Panel.Opacity);
+        var levels = Item(CanvasMenu(w), "Brightness");
+        Assert.True(levels.IsEnabled);
+        Assert.Equal(["100%", "75%", "50%", "25%"], Headers(levels));
+        Assert.True(Item(levels, "100%").IsChecked);
+        Click(Item(Item(CanvasMenu(w), "Brightness"), "50%"));
+        Assert.Equal(0.5, w.Panel.Opacity);
+        Assert.Equal(System.Windows.Media.Brushes.Black, w.Background);
+        Assert.Equal(50, PanelSettings.Load(FilePath).Brightness);   // saved at once
+        Assert.True(Item(Item(CanvasMenu(w), "Brightness"), "50%").IsChecked);
+
+        // kept after a restart, and works while locked
+        LockItem(w).IsChecked = true;
+        var after = Open();
+        Assert.Equal(0.5, after.Panel.Opacity);
+        Assert.True(Item(CanvasMenu(after), "Brightness").IsEnabled);
+        Click(Item(Item(CanvasMenu(after), "Brightness"), "100%"));
+        Assert.Equal(1, after.Panel.Opacity);
+        Assert.NotEqual(System.Windows.Media.Brushes.Black, after.Background);
+
+        // an unknown saved value counts as 100 %
+        Assert.Equal(1, new PanelSettings(Brightness: 33).BrightnessFraction);
+        foreach (var x in new[] { w, after }) x.Close();
+    });
+
+    [Fact]
+    public void A_layout_can_be_exported_to_a_file_and_imported_back() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([new("temp.tctl", 0, 0, 2, 2) { Plain = true },
+            new(Separators.Horizontal, 0, 4, 18, 1, Inner: [new("sys.clock", 0, 0, 3, 1)])])).Save(FilePath);
+        var w = Open();
+        Click(CellSizeItem(w, "Large"));
+        var layout = w.Panel.Grid.Cards.ToList();
+        static string Json(IEnumerable<GridCard> cards) => System.Text.Json.JsonSerializer.Serialize(cards);
+        string file = Path.Combine(_dir, "exported.json");
+        Assert.True(w.ExportLayout(file));
+        Assert.Contains("\"cellSize\": \"large\"", File.ReadAllText(file));
+        var menu = Item(CanvasMenu(w), "My layouts");
+        Assert.Contains("Export current layout to file…", Headers(menu));
+        Assert.True(Item(menu, "Import layout from file…").IsEnabled);
+
+        // another panel imports it: same cards, separator, readings and cell size
+        Click(Item(CanvasMenu(w), "Blank canvas"));
+        Click(CellSizeItem(w, "Medium"));
+        Assert.True(w.ImportLayout(file));
+        Assert.Equal(CellSize.Large, w.Panel.Geometry.Grid.Size);
+        Assert.Equal(Json(layout), Json(w.Panel.Grid.Cards));   // readings compared by content
+
+        // a file that isn't a layout: nothing changes
+        string bad = Path.Combine(_dir, "bad.json");
+        File.WriteAllText(bad, "{ not json");
+        Assert.False(w.ImportLayout(bad));
+        Assert.False(w.ImportLayout(Path.Combine(_dir, "missing.json")));
+        Assert.Equal(Json(layout), Json(w.Panel.Grid.Cards));   // readings compared by content
+
+        // locked: importing is refused
+        LockItem(w).IsChecked = true;
+        Assert.False(Item(Item(CanvasMenu(w), "My layouts"), "Import layout from file…").IsEnabled);
+        Assert.False(w.ImportLayout(file));
+        w.Close();
+    });
+}

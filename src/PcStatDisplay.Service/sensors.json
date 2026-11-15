@@ -1,0 +1,50 @@
+{
+  // Tile ID -> LibreHardwareMonitor sensor identifier. Run `PcStatDisplay.Service.exe --dump` (elevated) to list them.
+  // null or a missing key = the tile shows "--". After editing, restart the service (Restart-Service PcStatDisplaySensors); no rebuild needed.
+
+  // "/asus-ec/..." = ASUS embedded controller, read by PcStatDisplay itself on the ProArt X870E-Creator (CPU, VRM, CPU OPT).
+  "cpu.load": "/amdcpu/0/load/0",
+  "cpu.temp": "/asus-ec/temperature/cpu",
+  "cpu.tctl": "/amdcpu/0/temperature/2",
+  "cpu.power": "/amdcpu/0/power/0",
+  // Nuvoton NCT6701D (needs the PawnIO driver). Matched against AIDA64: Fan #2 = CPU, #4 = Chassis 3, #6 = Chassis 5, #7 = AIO pump.
+  "board.temp": "/lpc/nct6701d/0/temperature/2",
+  "vrm.temp": "/asus-ec/temperature/vrm",
+
+  "fan.aio": "/lpc/nct6701d/0/fan/6",
+  "fan.cpu": "/lpc/nct6701d/0/fan/1",
+  "fan.cpuopt": "/asus-ec/fan/cpu-opt",
+  "fan.chassis3": "/lpc/nct6701d/0/fan/3",
+  "fan.chassis5": "/lpc/nct6701d/0/fan/5",
+
+  // GPU 1 = Asus (PCI subsystem 0x1043, bus 01:00.0) = /gpu-nvidia/0
+  "gpu1.load": "/gpu-nvidia/0/load/0",
+  "gpu1.temp": "/gpu-nvidia/0/temperature/0",
+  "gpu1.temp.memory": "/gpu-nvidia/0/temperature/3",
+  "gpu1.power": "/gpu-nvidia/0/power/0",
+  "gpu1.power.limit": "/gpu-nvidia/0/load/4",
+  "gpu1.vram.used": "/gpu-nvidia/0/smalldata/3",
+  "gpu1.fan": "/gpu-nvidia/0/fan/1",
+
+  // GPU 2 = Gigabyte (PCI subsystem 0x1458, bus 03:00.0) = /gpu-nvidia/1
+  "gpu2.load": "/gpu-nvidia/1/load/0",
+  "gpu2.temp": "/gpu-nvidia/1/temperature/0",
+  "gpu2.temp.memory": "/gpu-nvidia/1/temperature/3",
+  "gpu2.power": "/gpu-nvidia/1/power/0",
+  "gpu2.power.limit": "/gpu-nvidia/1/load/4",
+  "gpu2.vram.used": "/gpu-nvidia/1/smalldata/3",
+  "gpu2.fan": "/gpu-nvidia/1/fan/1",
+
+  "memory.used": "/ram/data/0",
+
+  // storage1 = Samsung 990 PRO (C:) = /nvme/1, storage2 = Corsair MP700 PRO (D:) = /nvme/0 (Composite Temperature)
+  "storage1.temp": "/nvme/1/temperature/0",
+  "storage1.read": "/nvme/1/throughput/54",
+  "storage1.write": "/nvme/1/throughput/55",
+  "storage2.temp": "/nvme/0/temperature/0",
+  "storage2.read": "/nvme/0/throughput/54",
+  "storage2.write": "/nvme/0/throughput/55",
+
+  // Optional: pin the NETWORK row to one adapter (its Windows name, e.g. "Ethernet"); null = busiest active adapter.
+  "network.adapter": null
+}

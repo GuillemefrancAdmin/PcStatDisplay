@@ -1,0 +1,346 @@
+# PcStatDisplay
+
+A 1280×400 system-monitor panel for a small bar screen, in WPF. It reads sensors with LibreHardwareMonitor,
+and tracks peaks itself.
+
+![The panel](docs/panel.png)
+
+It started as a pixel copy of an AIDA64 SensorPanel (`docs/reference-panel.png`). It has since been redesigned to
+be read from 1 m or more on the 7.9" screen, so it shows fewer values, in larger text: labels are 24 px, secondary
+values 28 px and main values 40 px (Bahnschrift SemiCondensed). The whole surface is yours: movable horizontal and
+vertical lines between cells, plus a grid of cards you choose and size — see [Building your layout](#building-your-layout). On
+first start it is a **blank canvas**; **Canvas ▸ Default layout** gives the panel in the screenshot:
+- a horizontal separator with uptime, network down/up, date and clock;
+- a CPU card (load, temperature, package power, RAM used) with the AIO pump, CPU and CPU OPT fans under it;
+- a card per GPU (load, GPU and VRAM temperatures, board power, power-limit %, VRAM used) with its fan, a chassis fan
+  (Chassis 3, Chassis 5) and a drive temperature (990 PRO, MP700 PRO) under it.
+
+`PanelLayoutRenderTests` checks these sizes and that no text overlaps or leaves its card, for every content at every
+size where it changes, including with worst-case values.
+
+## Building your layout
+
+The panel starts as a **blank canvas**: unlocked, with only dashed placeholders ("Click to add", or "+") over the whole
+1280×400 surface. **Click any empty placeholder** to add a card to that free cell. Lines sit in the gaps between cells,
+so they use no cells and have no placeholders. Everything else goes through **one menu**: right-click anywhere and open **Canvas**.
+Its first section holds the actions for what you right-clicked (a card, a free cell or a placeholder); below come
+**Lock panel**, the layouts and the cell size.
+
+- **Movable lines**, horizontal and vertical, as many as you like: right-click a free cell ▸ Canvas ▸ **Add horizontal
+  line** or **Add vertical line**. A line sits in a gap between cells and takes no space from cards or placeholders.
+  Lines keep their own lengths and can cross one another. Right-click a line ▸ Canvas ▸ **Extend to next line or edge**
+  changes only that line, ending it at the next perpendicular line or the grid edge. Drag its middle to move it to
+  another gap; drag either end to change its length. You can also make it full length or remove it. Older saved layouts
+  with separators that contain readings remain supported; they no longer show empty-cell placeholders.
+- **The card grid** fills the rest with nearly square cells. Their size is set in Canvas ▸ **Cell size**:
+
+  | Cell size | Minimum cell | Grid | Smallest card |
+  |---|---|---|---|
+  | Extra small | 36 px | 30 × 9 | 4×2 |
+  | Small | 48 px | 23 × 7 | 3×2 |
+  | **Medium** (default) | 62 px | 18 × 5 | 2×1 |
+  | Large | 80 px | 14 × 4 | 2×1 |
+  | Extra large | 104 px | 11 × 3 | 2×1 |
+
+  On Medium cells (about 64 × 73 px) the grid is 18 × 5. Cards use cells; lines sit in the gaps. The smallest card is 2×1
+  Medium cells (a reading needs about 130 px of width to stay readable).
+  All the sizes below in cells (2×1, 6×4…) are Medium cells. On another cell size each one becomes the fewest cells
+  covering the same pixels, so every card stays readable: on Extra large cells the full CPU card is 4×3, and on Small
+  and Extra small cells the smallest card is 3×2 and 4×2. Choosing another cell size moves every card to the nearest cells, at about the same
+  place and size. A card that would then overlap another is removed (written to the log).
+
+Every card is the same kind of thing: it covers a rectangle of cells and shows one content:
+
+- **Overviews**: CPU, GPU 1, GPU 2 (load gauge and big stats), Fans, Storage, Network.
+- **Drive overview (3×7)**: 21 individually selectable reading placeholders in three columns and seven rows. Add it
+  from **Overviews** with Small or Extra small cells and at least 3×7 free cells. It initially shows usage, free space,
+  temperature, read and write for both drives; click a slot to change or clear it. Choices are saved with the layout.
+- **Single readings**: any value the sensor service sends (fans, temperatures including Tctl, board, VRM and drives,
+  loads, power, memory, drive usage and rates, network), plus clock, date, uptime and the LM Studio model.
+
+**Cards adapt to their size.** A CPU or GPU card shows its load as a compact tile at 2×1, the load tile at 2×2, load
+and temperature at 4×2, the gauge with temperature and power at 4×3, and the full card (gauge, all stats, RAM/VRAM)
+at 6×4. Made bigger than that, it keeps its head at the normal size and the **leftover area is made of the canvas
+cells**, each a dashed "+" while unlocked: click one (or right-click ▸ Canvas) to place any reading there, 2×1; then
+**resize it from its edges and corners** like a card on the canvas (red where it would cover the head or another
+reading), or use Canvas on it to change it or **Empty** it. Free cells are hidden once the panel is locked. The **stats in the head** are placeholders too (dashed while
+unlocked): click CPU TEMP, POWER or RAM MB (on a GPU card: temperature, memory, power, limit, VRAM) — or right-click ▸
+Canvas — and pick any reading, **Empty** to clear it, or **Default (…)** to put the original back; the load gauge stays. A single reading is
+a compact tile (name over value) at 2×1, a tile at 2×2, scaled up beyond that, and a percentage (load, usage, power
+limit) becomes a gauge from 4×3. Fans, Storage and Network show one item per 2×2 block (2×1 in a single row); when
+they don't all fit, the last block says "+N".
+
+To change it:
+
+1. Right-click the panel → **Canvas** → uncheck **Lock panel**. Free cells appear as dashed outlines.
+2. Right-click a **free cell** (a small dashed square with "+") → **Canvas** → **Add card** ▸ Overviews or a reading
+   group. The card takes its usual size (6×4 for CPU/GPU, 8×4 for Fans and Storage, 4×2 for Network, 2×2 for a
+   reading), or the largest size that fits there, down to 2×1; if not even 2×1 fits, nothing is added.
+3. **Resize a card** by dragging any of its edges or corners (the cursor changes over them; a small mark sits in the
+   bottom-right corner): the outline snaps to the cells, in the card's colour where it fits, red where it would overlap
+   another card; release to apply, Esc to cancel. Dragging the left or top edge also moves the card.
+   Right-click a **card** → **Canvas** → **Plain (no background)** to drop its box and tint (its readings sit straight
+   on the panel), **Duplicate** (a copy in the next free place of the same size), **Show** (another content, same size), **Size** (1 row … 5 rows ▸ W×H from 2×1; sizes that
+   would overlap another card or leave the grid are greyed out) or **Remove**.
+   In a big CPU / GPU card, right-click a **placeholder** (dashed outline or a tile in it) → **Canvas** to choose its
+   reading.
+4. **Drag a card** with the left mouse button to move it: an outline snaps to the cells, in the card's colour where
+   it fits, red where it doesn't; a drop that doesn't fit is ignored. Drag from the middle of a card (its edges resize
+   it). Dragging a free cell or the background moves the whole panel.
+5. **Canvas** ▸ **Default layout** (a top separator and the cards in the screenshot), **Blank canvas** to start over, or
+   **Layout presets** ▸ a ready-made layout for one use (hover an item for its description). Presets and the default
+   layout are made for Medium cells. On another cell size they are converted to it, and cards that no longer fit are
+   left out:
+
+   | Preset | For |
+   |---|---|
+   | **Gaming** | GPU 1 up front with its fans, the CPU card, GPU load gauge, cooling fans |
+   | **Streaming** | CPU and GPU 1 for encoding, network card with upload, the recording drive |
+   | **AI server** | both GPUs (VRAM, power), the loaded LM Studio model, drive reads, GPU fans |
+   | **Rendering** | a big CPU card with Tctl, VRM and its fans, GPU 1, drives being written |
+   | **Overclocking** | the three overview cards, every temperature in the header, every power and limit in a footer |
+   | **Thermals** | every fan and every temperature, with loads and power in a row |
+   | **Storage** | the Storage card, both drives' usage gauges and temperatures, the network |
+   | **Downloads** | big download and upload speeds, drive writes and free space |
+   | **Desk clock** | a big clock with date and uptime, CPU / GPU load and temperature, RAM (no separators) |
+   | **Dashboard** | the three overview cards, the standard header, fans and drive temperatures in a footer |
+
+   **Canvas ▸ Flip layout** ▸ Left ↔ right / Top ↔ bottom mirrors the whole canvas.
+   **Canvas ▸ Fill empty space with** ▸ a group (Fans, Temperatures…) adds a card for each of its readings not on the
+   canvas yet, in the free cells, until it's full.
+   **Canvas ▸ My layouts** keeps up to 3 layouts of your own: **Save current layout here** stores the canvas (cards,
+   lines, legacy separator readings, styles and cell size) in a slot at once, even while locked. Enter an optional name
+   when saving; it appears in the slot menu and can be changed when saving again. **Load** brings it back (unlocked)
+   and **Clear** empties the slot. **Export current layout to file…** / **Import layout from file…** save a layout to a
+   JSON file and read it back, to keep a copy or move it to another PC.
+   A preset replaces the whole layout (lines, cards, legacy readings placed in separators) at once; adjust it as you like, then
+   lock to save it. Until you lock, restarting the panel brings back the last saved layout.
+6. **Canvas ▸ Temperatures in °F** shows every temperature in °F, **Network in Mbit/s** shows network speeds in
+   megabits rather than KB/s, and **Show peak markers** turns the peak marks on
+   gauges and RAM / VRAM bars on or off, **24-hour clock** shows 13:05:09 instead of 1:05:09 PM, and **Brightness** ▸
+   100 / 75 / 50 / 25 % dims the whole panel, for a dark room (all saved at once, and they work while locked).
+   **Canvas ▸ Cell size** ▸ Extra small / Small / Medium / Large / Extra large changes the size of the grid's cells (and of the
+   dashed "+" placeholders) at once. Cards keep about the same place and size.
+   Keyboard: click a card to select it, then the **arrow keys** move it one cell, **Delete** removes it
+   and **Ctrl+D** duplicates it.
+   Made a mistake? **Canvas ▸ Undo** (Ctrl+Z) and **Redo** (Ctrl+Y) step through your last 30 canvas changes.
+7. Check **Canvas ▸ Lock panel**: the layout is saved — lines, cell size, cards and any legacy separator readings.
+   Free cells and empty card placeholders disappear.
+
+Changes made while unlocked show at once but are **only saved when you lock** the panel: if it restarts while
+unlocked, it comes back with the last locked layout. The layout lives in `panel-settings.json` with the other panel
+settings; **Reset panel** (or deleting the file) brings back the blank canvas on Medium cells. A layout saved before
+cell sizes existed loads on Medium cells, unchanged. A grid saved on the former large cells
+(9 × 3) is converted once when loaded: columns doubled, rows scaled to the new grid, contents kept. A grid saved by the previous version
+loads without a header: use **Canvas ▸ Default layout** or add a horizontal line. Empty separators saved by older
+versions load as movable gap lines; separators with readings remain as reading strips without empty-cell placeholders.
+
+## How it fits together
+
+| Part | Runs as | Does |
+| --- | --- | --- |
+| **PcStatDisplay Sensor Service** (`PcStatDisplaySensors`, `PcStatDisplay.Service.exe`) | Windows service, LocalSystem, starts at boot | Reads the hardware once per second (LibreHardwareMonitor, ASUS EC, drives, network) and publishes each snapshot on the local pipe `\\.\pipe\PcStatDisplay.Sensors` |
+| **Panel** (`PcStatDisplay.exe`) | Normal user app, starts at logon | Connects to the pipe and draws the panel; also the clock, uptime and peaks |
+
+The panel needs no administrator rights and shows no UAC prompt. If the service isn't running, the sensor tiles show
+`--` with "Sensor service not running", and the panel reconnects by itself when the service comes back.
+
+The pipe only accepts local connections and is read-only for clients: the panel can't send anything to the service.
+
+## Install on a new computer
+
+Copy `PcStatDisplay-Setup-<version>.exe` to the computer and run it. It asks for administrator rights once, then:
+
+- installs the **.NET 10 Desktop Runtime** if it is missing (through winget, or downloaded from Microsoft; this step
+  needs internet). If neither works, setup stops without changing anything and links to the download page;
+- installs the **PawnIO** driver if it is missing, from the official PawnIO installer bundled in setup.exe (no internet
+  needed). If that fails, setup finishes anyway and the CPU, motherboard and fan tiles show `--` until PawnIO is
+  installed (`winget install namazso.PawnIO`);
+- installs the panel and the sensor service in `C:\Program Files\PcStatDisplay` and registers the service, exactly
+  like `install-service.ps1` below, and adds the panel to your logon start. Tick **Keep the panel above other
+  windows** to start it with `--topmost`.
+
+The last page offers **Start the panel now** and **Show this computer's sensor list**. On different hardware (another
+motherboard or GPU), use that list to adapt `sensors.json`; see [Mapping tiles](#mapping-tiles-sensorsjson).
+
+setup.exe isn't code-signed, so Windows SmartScreen warns on first run: click **More info**, then **Run anyway**.
+
+Running a newer setup.exe upgrades in place and keeps your `sensors.json` and the panel's saved layout. It also takes
+over an installation made by `install-service.ps1`. For a scripted install (no questions; add `/TASKS=topmost` for
+`--topmost`):
+
+```powershell
+.\PcStatDisplay-Setup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES
+```
+
+To uninstall, use **Settings → Apps → Installed apps → PcStatDisplay → Uninstall**. That removes the service, the
+logon entry and `C:\Program Files\PcStatDisplay` (including `sensors.json`; copy it first if you want to keep it). The
+.NET runtime, PawnIO and the logs stay.
+
+### Building setup.exe
+
+Needs the .NET 10 SDK and Inno Setup 6 (`winget install JRSoftware.InnoSetup`). The version comes from
+`Directory.Build.props`.
+
+```powershell
+.\scripts\build-setup.ps1        # -> artifacts\setup\PcStatDisplay-Setup-<version>.exe
+```
+
+It publishes both projects, downloads the pinned PawnIO installer to `installer\redist\` (checked against its SHA-256;
+the build fails on a mismatch), then compiles `installer\PcStatDisplay.iss`. PawnIO is GPL-2.0-or-later and is
+bundled unmodified; its license and a source link are installed in `C:\Program Files\PcStatDisplay\PawnIO\`.
+
+## Requirements (development)
+
+- .NET 10: the SDK to build (`winget install Microsoft.DotNet.SDK.10`); the .NET 10 Desktop Runtime to run.
+- **PawnIO** (`winget install namazso.PawnIO`): the kernel driver LibreHardwareMonitor uses for the CPU, the Nuvoton
+  SuperIO and the ASUS embedded controller. Without it those tiles show `--`. Some antivirus tools flag it.
+
+## Build, test, publish
+
+```powershell
+dotnet build PcStatDisplay.sln
+dotnet test PcStatDisplay.sln
+dotnet publish src/PcStatDisplay.Service -p:PublishProfile=FolderProfile   # -> publish\Service\
+dotnet publish src/PcStatDisplay -p:PublishProfile=FolderProfile           # -> publish\Panel\
+```
+
+## Developer install and uninstall
+
+To install straight from a build without making setup.exe, from an **elevated** PowerShell after publishing:
+
+```powershell
+.\scripts\install-service.ps1                  # add -PanelArgs "--topmost" to keep the panel above other windows
+Get-Service PcStatDisplaySensors               # Running, Automatic
+```
+
+The script (the service steps are in `scripts\register-service.ps1`, which setup.exe uses too):
+
+1. Copies both parts to `C:\Program Files\PcStatDisplay\{Service,Panel}`. A service running as LocalSystem must not run
+   from a folder the user can write to.
+2. Registers and starts the service: automatic start, restarted by Windows if it stops unexpectedly.
+3. Lets the user logged on at the console start and stop this one service without administrator rights, so the
+   panel's **Restart sensor service** works without a UAC prompt. It grants no right to reconfigure or delete the
+   service. Pass `-User DOMAIN\name` to give it to another account instead.
+4. Removes the old elevated "PcStatDisplay" logon task.
+5. Sets `HKCU\...\Run\PcStatDisplay` so the panel starts at logon.
+
+Re-running it upgrades in place and keeps your `sensors.json`. To start the panel right away, run
+`explorer.exe "C:\Program Files\PcStatDisplay\Panel\PcStatDisplay.exe"` (going through Explorer starts it as yourself,
+not elevated).
+
+```powershell
+.\scripts\uninstall-service.ps1 -KeepConfig    # removes the service, the logon entry and the Program Files folder;
+                                               # -KeepConfig first saves sensors.json to the current folder
+.\scripts\install-service.ps1 -Config .\sensors.json   # later: reinstall with the saved mapping
+```
+
+## Finding sensor identifiers: `--dump`
+
+From an elevated PowerShell (it works while the service is running):
+
+```powershell
+& "C:\Program Files\PcStatDisplay\Service\PcStatDisplay.Service.exe" --dump
+```
+
+It prints every hardware item and sensor as `name (type) identifier = value`, plus the ASUS embedded-controller
+values (`/asus-ec/...`) on the ProArt X870E-Creator. It also writes `sensors-dump.txt` next to the exe, then exits.
+
+## Mapping tiles: `sensors.json`
+
+`C:\Program Files\PcStatDisplay\Service\sensors.json` maps each panel tile to a sensor identifier from the dump:
+
+```json
+"board.temp": "/lpc/nct6701d/0/temperature/2",
+"gpu1.temp":  "/gpu-nvidia/0/temperature/0",
+```
+
+- Edit it as administrator, then run `Restart-Service PcStatDisplaySensors`. Neither a rebuild nor a panel restart is
+  needed. `//` comments are allowed.
+- `null`, a missing key, or an identifier that matches no sensor shows `--` on that tile. Identifiers that match no
+  sensor are logged.
+- A missing or unreadable file still starts the service; every mapped tile shows `--`.
+- GPU 1 / GPU 2 follow the mapping, not detection order (GPU 1 = Asus = `/gpu-nvidia/0` on this PC; check with
+  `nvidia-smi --query-gpu=index,pci.sub_device_id --format=csv`: subsystem `…1043` is ASUS, `…1458` Gigabyte).
+- `network.adapter`: pin the NETWORK row to one adapter by its Windows name (e.g. `"Ethernet"`); `null` follows the
+  busiest connected adapter.
+- `/asus-ec/...` identifiers (CPU and VRM temperatures, CPU OPT fan) are read by the service itself from the ASUS
+  embedded controller, and only on the ProArt X870E-Creator.
+
+Units are converted per sensor type: Data (GB) → MB, storage throughput (B/s) → MB/s, network → KB/s.
+
+## Logs
+
+| Log | Location |
+| --- | --- |
+| Service | `%ProgramData%\PcStatDisplay\service.log` |
+| Panel | `%LocalAppData%\PcStatDisplay\panel.log` |
+
+Each rotates at 1 MB to `*.log.1`.
+
+## Panel switches
+
+| Switch | Effect |
+| --- | --- |
+| `--topmost` | Keep the panel above other windows. |
+| `--mock` | Show mock values; no service connection. |
+| `--render out.png` | Draw the mock panel to a PNG, then exit (layout checks without the bar screen). |
+
+## Right-click menu
+
+Right-click anywhere on the panel:
+
+| Item | Does |
+| --- | --- |
+| **Canvas** | The one place for every canvas change. First, while unlocked, the actions for what you right-clicked: a **card** (Show, Size, Remove), a **free cell** (Add card, Add horizontal / vertical line), a **line** (Full length, Remove), or a **placeholder** in an overview card (a reading, or Empty). Then **Lock panel** — while checked the panel can't be moved (dragging and double-clicking do nothing, **Move to monitor** is greyed out) and the canvas can't be changed; checking it **saves the layout** — then **Default layout** (top separator + default cards), **Blank canvas**, **Layout presets** ▸ (10 ready-made layouts: Gaming, Streaming, AI server, Rendering, Overclocking, Thermals, Storage, Downloads, Desk clock, Dashboard), and **Cell size** ▸, greyed out while locked. See [Building your layout](#building-your-layout). |
+| **Move to monitor** | Puts the panel at the top-left corner of the chosen monitor, scaled to the largest size that fits it without distortion (e.g. 1920×600 on a 1920×1080 screen; the rest of the screen stays desktop), and remembers it. On a portrait monitor the panel is turned 90° to fit. **Automatic** goes back to the 1280×400 monitor, else a 400×1280 one (turned), or 1280×400 on the primary monitor if there is neither. Monitors are numbered left to right. |
+| **Identify monitors** | Shows a label on every monitor for 10 seconds with its number (the same as in **Move to monitor**), its model name (or `DISPLAYn` if Windows doesn't report one) and its resolution. The labels don't take focus or block clicks, and work while the position is locked. |
+| **Rotate screen** | **90° right** / **90° left** turns the Windows orientation of the monitor the panel is on (as in Settings → Display → Display orientation), clockwise or counter-clockwise. The panel remembers it for that monitor and puts it back at start if Windows lost it (e.g. after a driver update); the other item turns it back. Works while locked. If the panel says the driver doesn't support the orientation, that monitor can't be rotated from Windows. |
+| **Turn panel left on portrait screens** | On a portrait monitor the panel is turned clockwise; check this to turn it counter-clockwise instead (it depends on how the screen is mounted). Saved; works while locked. |
+| **Reset panel** | **Reset layout, position and settings** puts everything back to the defaults, as if `panel-settings.json` were deleted: the blank canvas, unlocked, automatic monitor placement, clockwise turn on portrait screens, no remembered screen orientations. The screen's Windows orientation isn't changed. Works while locked; the second click in the submenu is the confirmation. |
+| **Restart panel** | Closes the panel and starts it again with the same switches. Peaks start over. |
+| **Restart sensor service** | Stops and starts `PcStatDisplaySensors`, without a UAC prompt. If it says the restart was denied, re-run `install-service.ps1` as administrator. |
+| **Close panel** | Exits the panel; the sensor service keeps running. |
+
+When unlocked, drag the panel with the left mouse button to move it: it keeps its size while dragged, then fits the
+monitor it is dropped on, with its top-left corner where you let go. Double-click puts it back on its monitor. When a
+monitor's resolution or orientation changes, the panel fits itself to it again.
+
+The lock, the chosen monitor, the dragged position, the portrait turn direction and each monitor's screen orientation are saved in `%LocalAppData%\PcStatDisplay\panel-settings.json`
+as soon as they change, so they survive a reboot or a crash, and are restored at the next start. If that monitor is no longer connected, the panel uses the automatic placement and
+says so in the panel log. Screen orientations are remembered per monitor (by its hardware identity, so a monitor
+renumbered by Windows is still recognised): the one the panel is on is recorded the first time the panel runs there,
+then whenever it is turned with **Rotate screen** or in Windows Settings while the panel runs. At start the panel turns
+any remembered monitor back to its saved orientation if Windows changed it, and logs it. To reset the layout (and forget
+the orientations), close the panel, delete the file, then start the panel again:
+
+```powershell
+Remove-Item "$env:LOCALAPPDATA\PcStatDisplay\panel-settings.json"
+```
+
+## Debugging the service
+
+Stop the installed service, then run the build output in the foreground from an elevated console; Ctrl+C stops it:
+
+```powershell
+Stop-Service PcStatDisplaySensors
+dotnet run --project src/PcStatDisplay.Service
+```
+
+A panel started from the build output connects to it like it would to the service. While the service isn't installed,
+the panel accepts any local server on the pipe; once it is installed, the panel only accepts the service's own
+process.
+
+## Retiring AIDA64
+
+Once the new panel is verified, `.\scripts\disable-aida64-tasks.ps1` (elevated) offers to **disable** (not delete) the
+"AIDA64 SensorPanel" and "AIDA64 Peak Helper" tasks. It asks before changing anything.
+
+## Rolling back to the single elevated app
+
+The pre-service build is kept in `legacy\`. From an elevated PowerShell:
+
+```powershell
+.\scripts\uninstall-service.ps1
+.\legacy\install-task.ps1 -ExePath .\legacy\publish\PcStatDisplay.exe
+```
