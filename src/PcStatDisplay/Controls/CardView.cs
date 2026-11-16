@@ -46,6 +46,10 @@ public class CardView : Canvas
     public CardView(Layout.GridCard card, int index, GridGeometry geometry, bool locked = true)
     {
         card = card with { CellSize = geometry.Size };   // head size and variant on this grid's cells
+        using var renamed = CardLabels.Use(card.Labels);   // the card's renamed labels, for everything drawn in it
+        using var gauges = GaugeStyles.Use(card.Gauge);    // and its gauge shape
+        using var totals = MemoryTotals.Use(card.ShowTotal);   // and whether memory shows its total
+        using var maxes = ReadingMaxes.Use(card);               // and whether readings show their maximum
         Card = card;
         Index = index;
         Content = CardCatalog.Find(card.Content) ?? throw new ArgumentException($"Unknown card {card.Content}");
@@ -83,7 +87,8 @@ public class CardView : Canvas
         // An overview bigger than its head keeps the head at design size in its own cells, the rest is its free area;
         // every other card uses its whole rectangle and scales its variant.
         bool slotted = IsOverview && card.HasInnerArea;
-        var area = slotted ? new Rect(0, 0, geometry.SpanW(minCells.W), geometry.SpanH(minCells.H)) : new Rect(0, 0, rect.Width, rect.Height);
+        var headCells = card.HeadSize ?? minCells;   // a gauge-only head (its stats all emptied) is narrower than the variant
+        var area = slotted ? new Rect(0, 0, geometry.SpanW(headCells.W), geometry.SpanH(headCells.H)) : new Rect(0, 0, rect.Width, rect.Height);
         if (slotted)
         {
             var (cells, views) = AddInner(card, area, geometry, locked);
@@ -96,10 +101,14 @@ public class CardView : Canvas
         {
             CardVisuals.Add(this, new Rectangle { Width = 5, Height = 21, RadiusX = 2.5, RadiusY = 2.5, Fill = new SolidColorBrush(accent) }, 14, 9);
             // The full name ("GPU 2 · Gigabyte RTX 5060 Ti") needs the head's width; narrower variants show the short label.
-            bool full = Variant.Name == "head";
-            var title = CardVisuals.Text("Title", full ? CardVisuals.Title(Content.Kind) : Content.Label);
+            bool full = Variant.Name == "head" && !card.GaugeOnly;
+            // a GPU's full name comes from the card model; it can be renamed under its short label ("GPU 1")
+            bool live = full && Content.Kind != CardKind.Cpu;
+            string key = live || !full ? Content.Label : CardVisuals.Title(Content.Kind), shown = CardLabels.L(key);
+            var title = CardVisuals.Text("Val2", live && shown == key ? "" : shown);
+            title.SetResourceReference(FrameworkElement.StyleProperty, "Title");
             title.Foreground = new SolidColorBrush(accent);
-            if (full && Content.Kind != CardKind.Cpu)
+            if (live && shown == key)
                 title.SetBinding(TextBlock.TextProperty, new Binding((Content.Kind == CardKind.Gpu1 ? "Gpu1Card" : "Gpu2Card") + ".Title"));
             CardVisuals.Add(this, title, 27, 3);
         }
@@ -113,9 +122,11 @@ public class CardView : Canvas
         }
         // Design size: the variant's minimum cells on the Medium header-bar grid, whatever the cell size, so every
         // variant keeps the one pixel layout it was designed (and tested) at and is only ever scaled up.
-        double designW = GridGeometry.Standard.SpanW(Variant.MinW) - (titled ? 2 * Inset : 0);
-        double designH = GridGeometry.Standard.SpanH(Variant.MinH) - (titled ? TitleHeight : 0);
-        Scale = Math.Max(1, Math.Min(body.Width / designW, body.Height / designH));
+        // (a variant with its own pixel size, a temperature's strip and mini, is drawn at that size)
+        double designW = Variant.Design.W - (titled ? 2 * Inset : 0);
+        double designH = Variant.Design.H - (titled ? TitleHeight : 0);
+        // a gauge-only head is scaled by its height (the gauge is drawn as wide as it is tall)
+        Scale = card.GaugeOnly && slotted ? Math.Max(1, body.Height / designH) : Math.Max(1, Math.Min(body.Width / designW, body.Height / designH));
         var content = CardVisuals.Build(Content, Variant, body.Width / Scale, body.Height / Scale, card, geometry, index, locked);
         if (Scale > 1.001) content.LayoutTransform = new ScaleTransform(Scale, Scale);
         CardVisuals.Add(this, content, body.X, body.Y);
@@ -191,7 +202,7 @@ public class CardView : Canvas
             FrameworkElement view;
             if (h)
             {
-                var item = new BarItem { Def = def, Width = r.Width, Height = r.Height };
+                var item = new BarItem { Def = CardLabels.Def(def), Width = r.Width, Height = r.Height };
                 item.SetBinding(BarItem.SnapshotProperty, new Binding("Snapshot"));
                 if (def.TextPath is { } path) item.SetBinding(BarItem.TextValueProperty, new Binding(path));
                 view = item;

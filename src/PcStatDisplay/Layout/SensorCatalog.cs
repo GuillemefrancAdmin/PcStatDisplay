@@ -17,6 +17,15 @@ public sealed record SensorDef(string Id, string Group, string Label, string Nam
     Func<PanelSnapshot, double?>? Value = null, int Decimals = 0, BarSpec? Bar = null, string? TextPath = null)
 {
     public bool IsText => TextPath is not null;
+
+    /// <summary>The hardware's rated maximum, in <see cref="Unit"/> (95 °C for the CPU, 180 W for a GPU…); null: unknown.</summary>
+    public double? Max { get; init; }
+
+    /// <summary>When set, the value is shown against it ("62 / 95°C"): the card chose Show maximum.</summary>
+    public double? ShownMax { get; init; }
+
+    /// <summary>The maximum a card shows by default: the rated one, else the bar's range (fans, loads, drive use).</summary>
+    public double? DefaultMax => Max ?? Bar?.Max;
 }
 
 /// <summary>
@@ -35,6 +44,20 @@ public static class SensorCatalog
     static readonly BarSpec Ram = new(PanelSnapshot.MemoryTotalMb, 52429, 58982, 62259);
     static readonly BarSpec Vram = new(GpuReading.VramTotalMb, 13107, 14746, 15565);
 
+    /// <summary>
+    /// The rated maximums of this PC's parts (manufacturer specs): Ryzen 9 9950X3D Tjmax 95 °C and PPT 230 W; RTX 5060 Ti
+    /// max GPU temperature 87 °C and 180 W total graphics power; Samsung 990 PRO and Corsair MP700 PRO (2 TB) 70 °C, and
+    /// 7450 / 6900 and 12400 / 11800 MB/s sequential read / write. Board, VRM, GPU memory, network and free space have
+    /// none: the user sets them on the card.
+    /// </summary>
+    static readonly Dictionary<string, double> Rated = new()
+    {
+        ["temp.cpu"] = 95, ["temp.tctl"] = 95, ["gpu1.temp"] = 87, ["gpu2.temp"] = 87, ["drive1.temp"] = 70, ["drive2.temp"] = 70,
+        ["cpu.power"] = 230, ["gpu1.power"] = 180, ["gpu2.power"] = 180, ["gpu1.limit"] = 100, ["gpu2.limit"] = 100,
+        ["drive1.read"] = 7450, ["drive1.write"] = 6900, ["drive2.read"] = 12400, ["drive2.write"] = 11800,
+    };
+
+    // after Rated: static fields are initialised in order
     public static readonly IReadOnlyList<SensorDef> All = Build();
     static readonly Dictionary<string, SensorDef> ById = All.ToDictionary(d => d.Id);
 
@@ -93,8 +116,9 @@ public static class SensorCatalog
         list.Add(new("sys.date", "Other", "Date", "Date", "", Neutral, TextPath: "DateText"));
         list.Add(new("sys.uptime", "Other", "Uptime", "Uptime", "", Neutral, TextPath: "UptimeText"));
         list.Add(new("lmstudio.model", "Other", "LM Studio model", "LM Studio", "", Palette.Ai, TextPath: "ModelLine"));
-        return list;
+        return list.Select(d => Rated.TryGetValue(d.Id, out var max) ? d with { Max = max } : d).ToList();
     }
+
 
     static SensorDef Fan(string id, string label, string name, Color accent, Func<PanelSnapshot, double?> value, double max = 2500) =>
         new(id, "Fans", label, name, " rpm", accent, value, Bar: new BarSpec(max));

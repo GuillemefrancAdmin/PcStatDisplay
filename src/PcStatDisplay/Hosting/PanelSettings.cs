@@ -79,13 +79,17 @@ public sealed record SavedPoint(int X, int Y);
 /// <param name="Fahrenheit">Show temperatures in °F (saved at once, like the other display settings).</param>
 /// <param name="HidePeaks">Don't draw the peak markers on gauges and bars (saved at once).</param>
 /// <param name="Clock24h">Show the clock in 24-hour format (saved at once).</param>
+/// <param name="Margin">The margin around the grid as of the last lock, in px on all four sides (null or not one of
+/// <see cref="CanvasGeometry.MarginChoices"/>: the default 10 × 6 px); the grid's cards are on the cells it leaves.</param>
 /// <param name="NetMegabits">Show network speeds in Mbit/s rather than KB/s (saved at once).</param>
 /// <param name="Brightness">The panel's brightness in % (100, 75, 50 or 25; anything else counts as 100); saved at once.</param>
+/// <param name="HideOutlines">Don't draw the dashed edit outlines while unlocked (around head stats and free cells); saved at once.</param>
 /// <param name="Layouts">The user's saved layouts, one per slot of Canvas ▸ My layouts (null: empty slot); saved at once.</param>
 public sealed record PanelSettings(bool Locked = false, SavedMonitor? Monitor = null, SavedPoint? Position = null,
     bool PortraitTurnLeft = false, IReadOnlyList<SavedOrientation>? Orientations = null, CardGrid? Grid = null, PanelBars? Bars = null,
     string? CellSize = null, bool Fahrenheit = false, bool HidePeaks = false, bool Clock24h = false,
-    IReadOnlyList<SavedLayout?>? Layouts = null, int Brightness = 100, bool NetMegabits = false)
+    IReadOnlyList<SavedLayout?>? Layouts = null, int Brightness = 100, bool NetMegabits = false, int? Margin = null,
+    bool HideOutlines = false)
 {
     /// <summary>The saved cell size: Medium when none is saved or the value is unknown (logged at load).</summary>
     [System.Text.Json.Serialization.JsonIgnore]

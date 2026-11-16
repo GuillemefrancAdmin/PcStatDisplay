@@ -28,6 +28,7 @@ public class FreeCell : Canvas
     {
         Height = StatTile.TileHeight;
         Background = Brushes.Transparent;   // the whole placeholder takes the right-click
+        if (!Display.ShowOutlines) _outline.Stroke = null;   // edit outlines hidden: only the faint fill and "+"
         Children.Add(_outline);
         Children.Add(_text);
         SizeChanged += (_, _) => Layout();

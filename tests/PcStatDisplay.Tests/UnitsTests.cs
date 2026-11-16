@@ -23,6 +23,7 @@ public sealed class UnitsTests : IDisposable
 
     public void Dispose()
     {
+        CanvasGeometry.Margin = null;
         Units.Fahrenheit = false;
         Units.Megabits = false;
         Display.ShowPeaks = true;
@@ -73,7 +74,7 @@ public sealed class UnitsTests : IDisposable
         Assert.Contains("°C", Texts(w.Panel));
         Assert.DoesNotContain("°F", Texts(w.Panel));
 
-        var item = w.CanvasMenuFor(null).Items.OfType<MenuItem>().Single(i => (string)i.Header == "Temperatures in °F");
+        var item = w.MenuItemNamed("Temperatures in °F");
         Assert.True(item.IsEnabled);
         item.IsChecked = true;
         Refresh();
@@ -107,7 +108,7 @@ public sealed class UnitsTests : IDisposable
         Assert.True(System.Windows.Data.BindingOperations.IsDataBound(Gauge(), RingGauge.PeakProperty));
         Assert.True(System.Windows.Data.BindingOperations.IsDataBound(Bar(), MeterBar.PeakProperty));
 
-        var item = w.CanvasMenuFor(null).Items.OfType<MenuItem>().Single(i => (string)i.Header == "Show peak markers");
+        var item = w.MenuItemNamed("Show peak markers");
         Assert.True(item.IsChecked);
         item.IsChecked = false;
         Assert.False(Display.ShowPeaks);
@@ -120,8 +121,40 @@ public sealed class UnitsTests : IDisposable
         Display.ShowPeaks = true;
         var again = new MainWindow(settingsPath: FilePath);
         Assert.False(Display.ShowPeaks);   // kept after a restart
-        Assert.False(again.CanvasMenuFor(null).Items.OfType<MenuItem>().Single(i => (string)i.Header == "Show peak markers").IsChecked);
+        Assert.False(again.MenuItemNamed("Show peak markers").IsChecked);
         again.Close();
+    });
+
+    [Fact]
+    public void Edit_outlines_can_be_hidden_and_the_choice_is_saved() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([new("overview.cpu", 0, 0, 6, 4)])).Save(FilePath);   // unlocked
+        var w = new MainWindow(settingsPath: FilePath);
+        w.Panel.DataContext = new MainViewModel();
+        IEnumerable<System.Windows.Shapes.Rectangle> Dashed()
+        {
+            w.Panel.Measure(new Size(1280, 400));
+            w.Panel.Arrange(new Rect(0, 0, 1280, 400));
+            w.Panel.UpdateLayout();
+            return Descendants(w.Panel).OfType<System.Windows.Shapes.Rectangle>()
+                .Where(r => r.Stroke is not null && r.StrokeDashArray is { Count: > 0 } && r.Visibility == Visibility.Visible);
+        }
+        Assert.NotEmpty(Dashed());   // the head stats and free cells are outlined
+
+        var item = w.MenuItemNamed("Show edit outlines");
+        Assert.True(item.IsChecked);
+        item.IsChecked = false;
+        Assert.False(Display.ShowOutlines);
+        Assert.Empty(Dashed());
+        Assert.True(PanelSettings.Load(FilePath).HideOutlines);
+        w.Close();
+
+        Display.ShowOutlines = true;
+        var again = new MainWindow(settingsPath: FilePath);
+        Assert.False(Display.ShowOutlines);   // kept after a restart
+        Assert.False(again.MenuItemNamed("Show edit outlines").IsChecked);
+        again.Close();
+        Display.ShowOutlines = true;
     });
 
     static IEnumerable<DependencyObject> Descendants(DependencyObject root)
@@ -142,7 +175,7 @@ public sealed class UnitsTests : IDisposable
         var w = new MainWindow(settingsPath: FilePath);
         var vm = new MainViewModel();
         w.Panel.DataContext = vm;
-        var item = w.CanvasMenuFor(null).Items.OfType<MenuItem>().Single(i => (string)i.Header == "24-hour clock");
+        var item = w.MenuItemNamed("24-hour clock");
         Assert.False(item.IsChecked);
         item.IsChecked = true;
         Assert.True(Display.Clock24h);
@@ -171,7 +204,7 @@ public sealed class UnitsTests : IDisposable
         }
         Layout();
         Assert.Contains("KB/s", Texts(w.Panel));
-        w.CanvasMenuFor(null).Items.OfType<MenuItem>().Single(i => (string)i.Header == "Network in Mbit/s").IsChecked = true;
+        w.MenuItemNamed("Network in Mbit/s").IsChecked = true;
         Layout();
         Assert.True(Units.Megabits);
         Assert.Equal((10.0, " Mbit/s"), Units.Shown(1250, " KB/s"));       // 1250 KB/s = 10 Mbit/s
@@ -183,5 +216,47 @@ public sealed class UnitsTests : IDisposable
         Units.Megabits = false;
         new MainWindow(settingsPath: FilePath).Close();
         Assert.True(Units.Megabits);   // kept after a restart
+    });
+
+    [Fact]
+    public void A_margin_shrinks_the_grid_and_is_saved_on_lock() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([new("temp.tctl", 0, 0, 2, 2), new("overview.cpu", 10, 0, 8, 5)])).Save(FilePath);
+        var w = new MainWindow(settingsPath: FilePath);
+        w.Panel.DataContext = new MainViewModel();
+        Assert.Equal(new Rect(10, 6, 1260, 388), w.Panel.Geometry.Grid.Area);
+        var menu = w.MenuItemNamed("Margin");
+        Assert.Equal(["Default (10 px)", "0 px", "20 px", "40 px", "60 px"], menu.Items.OfType<MenuItem>().Select(i => (string)i.Header));
+        Assert.True(menu.Items.OfType<MenuItem>().First().IsChecked);
+
+        // 40 px on every side: the grid fills x 40–1240, y 40–360, so 17 × 4 cells; cards move to the nearest cells
+        w.SetMargin(40);
+        var g = w.Panel.Geometry.Grid;
+        Assert.Equal(new Rect(40, 40, 1200, 320), g.Area);
+        Assert.Equal((17, 4), (g.Columns, g.Rows));
+        Assert.All(w.Panel.Grid.Cards, c => Assert.True(w.Panel.Grid.InBounds(c), $"{c}"));
+        Assert.Equal(2, w.Panel.Grid.Cards.Count);
+        Assert.Null(PanelSettings.Load(FilePath).Margin);          // not saved before the lock
+
+        // Undo puts the margin back with the grid; Redo applies it again
+        Assert.True(w.Undo());
+        Assert.Null(CanvasGeometry.Margin);
+        Assert.Equal(new Rect(10, 6, 1260, 388), w.Panel.Geometry.Grid.Area);
+        Assert.True(w.Redo());
+        Assert.Equal(40, CanvasGeometry.Margin);
+
+        // lock: saved; a restart shows the same margin; locked, the item is disabled
+        w.MenuItemNamed("Lock panel").IsChecked = true;
+        Assert.Equal(40, PanelSettings.Load(FilePath).Margin);
+        Assert.False(w.MenuItemNamed("Margin").IsEnabled);
+        w.Close();
+        CanvasGeometry.Margin = null;
+        var again = new MainWindow(settingsPath: FilePath);
+        Assert.Equal(40, CanvasGeometry.Margin);
+        Assert.Equal(new Rect(40, 40, 1200, 320), again.Panel.Geometry.Grid.Area);
+        again.Close();
+
+        // a value that isn't offered counts as the default
+        Assert.Null(CanvasGeometry.ValidMargin(33));
     });
 }

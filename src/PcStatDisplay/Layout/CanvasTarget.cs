@@ -18,4 +18,6 @@ public abstract record CanvasTarget
     public sealed record HeadSlot(int Index, int Stat) : CanvasTarget;
     /// <summary>A line (a separator in a gap), by its position in <see cref="CardGrid.Lines"/>.</summary>
     public sealed record Line(int Index) : CanvasTarget;
+    /// <summary>The load gauge in the head of CPU / GPU card <paramref name="Index"/> (its own menu: ring or bar).</summary>
+    public sealed record Gauge(int Index) : CanvasTarget;
 }

@@ -189,6 +189,13 @@ Canvas ▸ **Show peak markers** (a check item, checked by default) SHALL turn t
 - **WHEN** the user unchecks Canvas ▸ Show peak markers
 - **THEN** the gauges and bars show only their current value, and the choice is kept after a restart
 
+### Requirement: Edit outlines
+Display ▸ **Show edit outlines** (a check item, checked by default) SHALL show or hide the dashed outlines drawn while unlocked around head stats and free cells (free cells keep their faint fill and "+" / "Click to add"). It is a display setting: it SHALL act at once and be saved at once with the panel settings. Reset panel turns them back on.
+
+#### Scenario: Hide edit outlines
+- **WHEN** the user unchecks Display ▸ Show edit outlines while unlocked
+- **THEN** no dashed outline is drawn, and the choice is kept after a restart
+
 ### Requirement: Clock format
 Canvas ▸ **24-hour clock** (a check item, unchecked by default) SHALL show the clock as hours 00–23 without AM/PM ("13:05:09") instead of "1:05:09 PM". It is a display setting: it SHALL work while locked, act at once, and be saved at once with the panel settings. Reset panel puts the 12-hour clock back.
 
@@ -202,6 +209,47 @@ Canvas ▸ **Brightness ▸** SHALL offer 100%, 75%, 50% and 25% (the current le
 #### Scenario: Dim at night
 - **WHEN** the user chooses Canvas ▸ Brightness ▸ 25%
 - **THEN** the panel is shown at a quarter of its brightness, and stays so after a restart
+
+### Requirement: Renaming labels
+While unlocked, the Canvas menu opened on a card SHALL offer **Rename labels…**, a dialog listing every label the card draws at its size (its title, stat labels, the gauge's label, the names of readings shown in it or placed in it), each with a box holding its current text, and **Originals** to put them all back. Saving SHALL show the new texts on that card only; an empty or unchanged box keeps the original. Renamed stat labels SHALL be shown in capitals, and every renamed label SHALL stay in its area (cut with "…" beyond it), so the readability rules still hold. Renames are saved on lock with the card and undoable. A GPU card's full name is renamed under its short label ("GPU 1").
+
+#### Scenario: Rename a stat label
+- **WHEN** the user renames CPU TEMP to "Package" on a CPU card
+- **THEN** that card shows PACKAGE above its temperature, other cards keep CPU TEMP, and it stays after lock and restart
+
+### Requirement: Text cards
+The catalogue's Overviews SHALL offer **Text**: a card (4×1 by default, at least 2×1) showing the user's own text, centred, each typed line on one line, at the largest size from 60 px down to 24 px where all lines fit (lines still too long end with "…"); "Text" in a muted colour while empty. While unlocked, the Canvas menu opened on it SHALL offer **Edit text…**, a dialog where Enter starts a new line. The text is saved on lock with the card and undoable.
+
+#### Scenario: Write a text card
+- **WHEN** the user adds Overviews ▸ Text and edits its text to "Gaming rig" and "Room 2" on two lines
+- **THEN** the card shows both lines, as large as fits
+
+### Requirement: Right-click menus
+While unlocked, a right-click on a card, a CPU / GPU card's load gauge, a head stat, a placed reading or its placeholder, a line or a free cell SHALL open a menu with only that element's options (headed by its name), then **Panel menu…**, which opens the panel menu. A right-click on the background, or anywhere while locked, SHALL open the panel menu: Lock panel, Undo, Redo, **Layout ▸** (Default layout, Blank canvas, Layout presets, My layouts, Fill empty space with, Flip layout, Cell size, Margin), **Display ▸** (Brightness, Temperatures in °F, Network in Mbit/s, 24-hour clock, Show peak markers), **Screen ▸** (Move to monitor, Identify monitors, Rotate screen, Turn panel left on portrait screens), then Restart panel, Restart sensor service, Reset panel, Close panel. Elsewhere in this spec, "Canvas ▸ X" names X in the element's menu, or in the panel menu for layout and display items.
+
+#### Scenario: Right-click a gauge
+- **WHEN** the panel is unlocked and the user right-clicks the CPU card's load gauge
+- **THEN** the menu shows only "CPU load gauge", Ring, Bar, Rings on every card, Bars on every card and Panel menu…
+
+### Requirement: Gauge-only head
+When every head stat a CPU / GPU card's variant shows has been emptied, its head SHALL shrink to the gauge alone (as many columns as rows), drawn centred with the short title, and the stats' columns SHALL become free cells of the card, aligned with the canvas cells, where readings can be placed. The card's menu and its gauge's menu SHALL then offer **Show head stats again**, which puts the default stats back and removes readings placed where they go.
+
+#### Scenario: Use the stats' space for readings
+- **WHEN** the user empties CPU TEMP, POWER and RAM MB on a CPU card bigger than its head
+- **THEN** the head is only the gauge and the freed columns show "+" cells where readings can be placed
+### Requirement: Gauge style
+While unlocked, the menu of a CPU / GPU card's load gauge, and the menu of another card that draws a gauge at its size (a percentage reading's gauge, or one placed in it), SHALL offer under a **Gauge style ▸** submenu **Ring / Bar**, the current one checked, plus **Rings on every card** and **Bars on every card**. Ring draws the arc; Bar draws, in the same square, the value and its label over a horizontal bar with the same fill colours and peak line. A reading with a range (RAM and VRAM used, loads, fans, drive use) SHALL offer Gauge style at every size: as a tile or gauge, Ring draws its gauge with its own range and unit (memory in GB) and Bar the tile with its bar; on one line, Ring adds a ring beside the name and value and Bar a bar under them. Readings placed in a card follow the card's style. The style is saved on lock with the card (rings, the default, are not stored) and undoable.
+
+#### Scenario: Show a card's gauge as a bar
+- **WHEN** the user picks Bar on the CPU card's load gauge and locks the panel
+- **THEN** the CPU load is drawn as a value over a bar, the other cards keep their rings, and the choice is kept after a restart
+
+### Requirement: Total memory
+While unlocked, the menu of a card that draws a RAM or VRAM reading at its size (its own reading, a CPU / GPU card's RAM / VRAM stat, or a reading placed in it) SHALL offer **Show total memory**, checked when on. When on, every memory reading on the card SHALL show the used amount and the total in GB ("11.6 / 64 GB"; in a ring, "/64 GB" under the value), its bar keeping the same fill. Cards without memory SHALL NOT offer it. The choice is saved on lock with the card and undoable.
+
+#### Scenario: Show the total on the RAM card
+- **WHEN** the user checks Show total memory on a RAM card and locks the panel
+- **THEN** the card reads "11.6 / 64 GB" and keeps it after a restart
 
 ### Requirement: Moving cards
 While the panel is unlocked, dragging a card with the left mouse button SHALL move it. A preview outline snaps to the cell under the card's top-left corner. Releasing SHALL place the card there if it stays inside the grid and overlaps no other card. Otherwise the card SHALL go back where it was. Dragging the header or a free cell SHALL move the panel window, as before.
@@ -465,7 +513,7 @@ While unlocked, Canvas ▸ **Flip layout ▸** SHALL offer **Left ↔ right** an
 - **THEN** the CPU card is at column 11 and the VRM card at column 1
 
 ### Requirement: Layout presets
-The panel SHALL offer 10 predefined layouts in Canvas ▸ **Layout presets ▸**, in this order: Gaming, Streaming, AI server, Rendering, Overclocking, Thermals, Storage, Downloads, Desk clock, Dashboard. Each item SHALL show a one-line tooltip saying what the preset is for.
+The panel SHALL offer 11 predefined layouts in Canvas ▸ **Layout presets ▸**, in this order: Gaming, Streaming, AI server, Rendering, Overclocking, Thermals, Storage, Downloads, Desk clock, Dashboard, Local AI. Local AI SHALL be written directly as cards and lines on Extra small cells and converted to the current cell size like any grid. Each item SHALL show a one-line tooltip saying what the preset is for.
 
 While the panel is unlocked, choosing a preset SHALL replace the cards and separators at once with the preset's:
 - its separators and their readings (written as the former header, footer and vertical bar, each becoming a separator at its place);
@@ -499,6 +547,40 @@ Every preset SHALL fit exactly the grid it was written for (the former bars' gri
 - **WHEN** the cell size is Large and the user applies Gaming
 - **THEN** the panel stays on Large cells and shows the Gaming separator and its cards converted to the 14 × 4 grid
 
+### Requirement: Value and maximum
+While unlocked, the menu of a card that draws a number reading other than memory SHALL offer **Show maximum**, checked when on; when on, each such reading SHALL show its value against its maximum ("62 / 95°C") in the shown unit. The maximum SHALL be the card's own (single reading cards: **Set maximum…**, empty for the default), else the part's rated maximum (CPU 95 °C / 230 W, GPU 87 °C / 180 W, drives 70 °C and their sequential speeds), else the reading's range. Turning it on for a reading with no known maximum SHALL ask for one first, and cancelling leaves it off. A reading drawn with a ring or a bar SHALL have the gauge end at the maximum and show the maximum at the gauge's end instead of after the value: under the ring's end, right-aligned above or under the bar's right end. Otherwise, on a narrow card the maximum SHALL get shorter before it is left out (" / 2500 rpm", "/2500 rpm", "/2500"). A card too narrow to show even the shortest form without cutting the name SHALL show the value and unit only. The menu of a head stat or a placed reading SHALL also offer its card's **Show maximum on this card** (and **Show total memory on this card** when the card shows memory), as a card filled with them has no other spot to right-click. Saved on lock with the card and undoable.
+
+#### Scenario: CPU temperature against its maximum
+- **WHEN** the user checks Show maximum on the CPU temperature card
+- **THEN** it reads "62 / 95°C"
+
+#### Scenario: A fan's maximum at the gauge's end
+- **WHEN** the CPU fan card has the Ring or Bar style and shows its maximum
+- **THEN** "2500" sits at the end of the ring or bar, which is full at 2500 rpm, and the value reads without "/ 2500"
+
+#### Scenario: A fan in the Drives card's stats
+- **WHEN** the user right-clicks the CPU fan stat of a Drives card and checks Show maximum on this card
+- **THEN** the fan stat reads its value with "/2500"
+
+### Requirement: Small temperature cards
+On Extra small cells, every reading card (temperatures, fans, loads, power, memory, storage, network, system), the CPU and GPU overview cards (showing their load) and the text card SHALL also fit two smaller shapes: name over value ("mini", 2×2 cells) and name and value on one line ("strip", 3×1 cells). A number SHALL always be whole (24 px or more): its unit is dropped when there is no room beside it, and a name too long to fit whole beside or above it (24 px) SHALL be hidden, never cut, with the name in the card's tooltip and the value centred. Only a text reading too long for the card ends with "…". A card size SHALL be accepted when some variant of its content fits it; resizing, the Size menu and adding follow that rule, and converting to another cell size grows such a card to the nearest size that fits. Other cell sizes keep their smallest card.
+
+#### Scenario: A temperature on one line
+- **WHEN** the user resizes the Tctl card to 3×1 on Extra small cells
+- **THEN** it shows "Tctl 105°C" on one line
+
+#### Scenario: A name too long for a small card
+- **WHEN** the MP700 PRO temperature card is 3×1 or 2×2 on Extra small cells
+- **THEN** it shows only the temperature, and hovering it shows "MP700 PRO"
+
+#### Scenario: A fan in a small square card
+- **WHEN** the user resizes the CPU fan card to 2×2 on Extra small cells
+- **THEN** it shows its speed whole ("9999"), without "rpm" when the unit doesn't fit
+
+#### Scenario: Every card fits 2×2 and 3×1
+- **WHEN** the user resizes any reading card, the CPU or a GPU card, or a text card on Extra small cells
+- **THEN** 2×2 and 3×1 are accepted, and 2×1 is not
+
 ### Requirement: Cell size
 The panel SHALL offer five cell sizes in Canvas ▸ **Cell size ▸**: Extra small, Small, Medium, Large and Extra large. The current size is checked. Medium is the default. Each size sets the minimum cell width and height:
 - **Extra small:** 36 px;
@@ -520,6 +602,13 @@ While unlocked, choosing a size SHALL rebuild the grid and its free-cell placeho
 #### Scenario: Locked
 - **WHEN** the panel is locked and the user opens Canvas ▸ Cell size
 - **THEN** every size is disabled
+
+### Requirement: Margin
+Canvas ▸ **Margin ▸** SHALL offer Default (10 px at the sides, 6 px at the top and bottom), 0, 20, 40 and 60 px (the current one checked). A margin in px applies to all four sides. The grid SHALL fill the area inside the margin with as many cells as fit at the cell size; while unlocked, choosing a margin SHALL move every card, separator and line to the cells nearest its pixel position, as a cell-size change does (logged). The margin is part of the layout: it SHALL be saved on lock, restored at start, undone and redone with the grid, and disabled while locked. A saved value that isn't offered counts as the default.
+
+#### Scenario: Wider margin
+- **WHEN** the user chooses Canvas ▸ Margin ▸ 40 px on Medium cells
+- **THEN** the grid spans x 40–1240 and y 40–360 with 17 × 4 cells, and the cards are moved to the nearest of them
 
 ### Requirement: Cell counts at other cell sizes
 Card sizes in cells in this spec (the 2×1 smallest card, variant minimums, default sizes, the cards of the default layout and presets) SHALL be the Medium sizes. At another cell size, each width and height SHALL be the fewest cells that span at least the same pixels as on Medium. Both spans are measured on a fixed reference grid (the former grid under a 48 px header, x 10–1270, y 52–394). Every content therefore keeps its readability rules at every cell size.

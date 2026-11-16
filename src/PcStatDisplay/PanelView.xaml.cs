@@ -407,7 +407,9 @@ public partial class PanelView : UserControl
     void OnCardDown(object sender, MouseButtonEventArgs e)
     {
         // A press on a head stat or a free cell of a CPU / GPU card opens the window's menu instead of dragging the card.
-        for (var d = e.OriginalSource as DependencyObject; d is not null && d != sender; d = VisualTreeHelper.GetParent(d))
+        // (a press on a stat's number starts at a Run, which is not a Visual: its parent is a logical one)
+        for (var d = e.OriginalSource as DependencyObject; d is not null && d != sender;
+             d = d is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(d) : LogicalTreeHelper.GetParent(d))
             if (d is FrameworkElement { Tag: CanvasTarget.HeadSlot or CanvasTarget.InnerCell })
                 return;
         e.Handled = true;   // the window would otherwise move the whole panel

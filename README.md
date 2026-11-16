@@ -9,7 +9,7 @@ It started as a pixel copy of an AIDA64 SensorPanel (`docs/reference-panel.png`)
 be read from 1 m or more on the 7.9" screen, so it shows fewer values, in larger text: labels are 24 px, secondary
 values 28 px and main values 40 px (Bahnschrift SemiCondensed). The whole surface is yours: movable horizontal and
 vertical lines between cells, plus a grid of cards you choose and size — see [Building your layout](#building-your-layout). On
-first start it is a **blank canvas**; **Canvas ▸ Default layout** gives the panel in the screenshot:
+first start it is a **blank canvas**; **Layout ▸ Default layout** gives the panel in the screenshot:
 - a horizontal separator with uptime, network down/up, date and clock;
 - a CPU card (load, temperature, package power, RAM used) with the AIO pump, CPU and CPU OPT fans under it;
 - a card per GPU (load, GPU and VRAM temperatures, board power, power-limit %, VRAM used) with its fan, a chassis fan
@@ -22,17 +22,20 @@ size where it changes, including with worst-case values.
 
 The panel starts as a **blank canvas**: unlocked, with only dashed placeholders ("Click to add", or "+") over the whole
 1280×400 surface. **Click any empty placeholder** to add a card to that free cell. Lines sit in the gaps between cells,
-so they use no cells and have no placeholders. Everything else goes through **one menu**: right-click anywhere and open **Canvas**.
+so they use no cells and have no placeholders. Everything else is a **right-click**: on a card, a gauge, a stat, a reading, a line or a free cell you get **only that element's options** (and **Panel menu…** at the bottom); on the background, or while locked, the **panel menu**: Lock panel, Undo, Redo, **Layout ▸**, **Display ▸**, **Screen ▸**, then restart, reset and close.
 Its first section holds the actions for what you right-clicked (a card, a free cell or a placeholder); below come
 **Lock panel**, the layouts and the cell size.
 
-- **Movable lines**, horizontal and vertical, as many as you like: right-click a free cell ▸ Canvas ▸ **Add horizontal
+- **Movable lines**, horizontal and vertical, as many as you like: right-click a free cell ▸ **Add horizontal
   line** or **Add vertical line**. A line sits in a gap between cells and takes no space from cards or placeholders.
-  Lines keep their own lengths and can cross one another. Right-click a line ▸ Canvas ▸ **Extend to next line or edge**
+  Lines keep their own lengths and can cross one another. Right-click a line ▸ **Extend to next line or edge**
   changes only that line, ending it at the next perpendicular line or the grid edge. Drag its middle to move it to
   another gap; drag either end to change its length. You can also make it full length or remove it. Older saved layouts
   with separators that contain readings remain supported; they no longer show empty-cell placeholders.
-- **The card grid** fills the rest with nearly square cells. Their size is set in Canvas ▸ **Cell size**:
+- **Margin** (Layout ▸ **Margin** ▸ Default (10 px) / 0 / 20 / 40 / 60 px): the space left around the grid, the same on
+  all four sides. The grid shrinks or grows to fill the area inside it, and cards and lines move to the nearest cells.
+  It is part of the layout: saved on lock, and Undo puts it back.
+- **The card grid** fills the rest with nearly square cells. Their size is set in Layout ▸ **Cell size**:
 
   | Cell size | Minimum cell | Grid | Smallest card |
   |---|---|---|---|
@@ -46,7 +49,11 @@ Its first section holds the actions for what you right-clicked (a card, a free c
   Medium cells (a reading needs about 130 px of width to stay readable).
   All the sizes below in cells (2×1, 6×4…) are Medium cells. On another cell size each one becomes the fewest cells
   covering the same pixels, so every card stays readable: on Extra large cells the full CPU card is 4×3, and on Small
-  and Extra small cells the smallest card is 3×2 and 4×2. Choosing another cell size moves every card to the nearest cells, at about the same
+  and Extra small cells the smallest card is 3×2 and 4×2. On Extra small cells every reading card, the CPU and GPU cards
+  (their load) and the text card go smaller: name over value at 2×2, or "Tctl 105°C" on one line at 3×1. A name too
+  long for them (such as "MP700 PRO") is hidden: the card shows the value alone, and the name appears when you hover
+  it. A unit with no room beside the value is dropped ("9999" rather than "9999 rpm"), so the number stays whole; only
+  long text (the clock, date, uptime or model name in a 2×2) ends with "…". Choosing another cell size moves every card to the nearest cells, at about the same
   place and size. A card that would then overlap another is removed (written to the log).
 
 Every card is the same kind of thing: it covers a rectangle of cells and shows one content:
@@ -61,33 +68,50 @@ Every card is the same kind of thing: it covers a rectangle of cells and shows o
 **Cards adapt to their size.** A CPU or GPU card shows its load as a compact tile at 2×1, the load tile at 2×2, load
 and temperature at 4×2, the gauge with temperature and power at 4×3, and the full card (gauge, all stats, RAM/VRAM)
 at 6×4. Made bigger than that, it keeps its head at the normal size and the **leftover area is made of the canvas
-cells**, each a dashed "+" while unlocked: click one (or right-click ▸ Canvas) to place any reading there, 2×1; then
+cells**, each a dashed "+" while unlocked: click one (or right-click it) to place any reading there, 2×1; then
 **resize it from its edges and corners** like a card on the canvas (red where it would cover the head or another
-reading), or use Canvas on it to change it or **Empty** it. Free cells are hidden once the panel is locked. The **stats in the head** are placeholders too (dashed while
-unlocked): click CPU TEMP, POWER or RAM MB (on a GPU card: temperature, memory, power, limit, VRAM) — or right-click ▸
-Canvas — and pick any reading, **Empty** to clear it, or **Default (…)** to put the original back; the load gauge stays. A single reading is
+reading), or right-click it to change it or **Empty** it. Free cells are hidden once the panel is locked. The **stats in the head** are placeholders too (dashed while
+unlocked): click CPU TEMP, POWER or RAM MB (on a GPU card: temperature, memory, power, limit, VRAM) — or right-click it —
+and pick any reading, **Empty** to clear it, or **Default (…)** to put the original back; the load gauge stays. Empty **every** stat it shows and the head shrinks to the gauge alone: the stats' columns become free "+" cells, lined up with the canvas, for readings of your own (**Show head stats again** on the card or its gauge puts them back). A single reading is
 a compact tile (name over value) at 2×1, a tile at 2×2, scaled up beyond that, and a percentage (load, usage, power
 limit) becomes a gauge from 4×3. Fans, Storage and Network show one item per 2×2 block (2×1 in a single row); when
 they don't all fit, the last block says "+N".
 
 To change it:
 
-1. Right-click the panel → **Canvas** → uncheck **Lock panel**. Free cells appear as dashed outlines.
-2. Right-click a **free cell** (a small dashed square with "+") → **Canvas** → **Add card** ▸ Overviews or a reading
+1. Right-click the panel's background → uncheck **Lock panel**. Free cells appear as dashed outlines.
+2. Right-click a **free cell** (a small dashed square with "+") → **Add card** ▸ Overviews or a reading
    group. The card takes its usual size (6×4 for CPU/GPU, 8×4 for Fans and Storage, 4×2 for Network, 2×2 for a
    reading), or the largest size that fits there, down to 2×1; if not even 2×1 fits, nothing is added.
 3. **Resize a card** by dragging any of its edges or corners (the cursor changes over them; a small mark sits in the
    bottom-right corner): the outline snaps to the cells, in the card's colour where it fits, red where it would overlap
    another card; release to apply, Esc to cancel. Dragging the left or top edge also moves the card.
-   Right-click a **card** → **Canvas** → **Plain (no background)** to drop its box and tint (its readings sit straight
+   Right-click a **card** → **Rename labels…** to change any text it draws: its title, stat labels
+   (CPU TEMP, POWER, RAM MB, shown in capitals), the gauge's LOAD, or a reading's name. **Originals** puts them back.
+   **Overviews ▸ Text** adds a **text card**: right-click it → **Edit text…** to write your own text (Enter for a new
+   line); it is shown as large as fits.
+   Right-click a CPU / GPU card's **load gauge** → **Gauge style** → **Ring** or **Bar** (on a percentage reading card: the card's **Gauge style**):
+   the card's gauges (readings placed in it included) are drawn as rings or as a value over a bar. Memory (RAM, VRAM), loads, fans and drive use offer it too, at any size: right-click the card → **Gauge style** → **Ring** (memory then shown in GB) or **Bar**. **Rings / Bars on every card**
+   changes them all at once.
+   Right-click a sensor card → **Show maximum** to show its value against its maximum ("62 / 95°C", "1200 / 2500 rpm").
+   The maximums are the parts' rated ones (Ryzen 9 9950X3D 95 °C and 230 W, RTX 5060 Ti 87 °C and 180 W, 990 PRO and
+   MP700 PRO 70 °C and their read / write speeds) or the reading's range (fans, loads, drive use); **Set maximum…**
+   types your own. A reading with no known maximum (board, VRM, GPU memory, network, free space) asks for one. With a
+   ring or a bar, the gauge ends at the maximum and shows it at its end, like a scale mark: under the ring's end, at
+   the bar's right end ("1080 rpm … 2500"). Without one, it follows the value; on a narrow card it gets shorter
+   ("/2500 rpm", then "/2500"), and a card still too narrow shows the value only. A card filled with stats (like the Drives card) offers **Show maximum on
+   this card** and **Show total memory on this card** when you right-click one of its stats.
+   A card showing RAM or VRAM (a memory card, a CPU / GPU card's RAM / VRAM stat, or readings placed in it) offers
+   **Show total memory**: the value then reads used and total in GB ("11.6 / 64 GB"; "/64 GB" under a ring's value).
+   Right-click a **card** → **Plain (no background)** to drop its box and tint (its readings sit straight
    on the panel), **Duplicate** (a copy in the next free place of the same size), **Show** (another content, same size), **Size** (1 row … 5 rows ▸ W×H from 2×1; sizes that
    would overlap another card or leave the grid are greyed out) or **Remove**.
-   In a big CPU / GPU card, right-click a **placeholder** (dashed outline or a tile in it) → **Canvas** to choose its
+   In a big CPU / GPU card, right-click a **placeholder** (dashed outline or a tile in it) to choose its
    reading.
 4. **Drag a card** with the left mouse button to move it: an outline snaps to the cells, in the card's colour where
    it fits, red where it doesn't; a drop that doesn't fit is ignored. Drag from the middle of a card (its edges resize
    it). Dragging a free cell or the background moves the whole panel.
-5. **Canvas** ▸ **Default layout** (a top separator and the cards in the screenshot), **Blank canvas** to start over, or
+5. **Layout** ▸ **Default layout** (a top separator and the cards in the screenshot), **Blank canvas** to start over, or
    **Layout presets** ▸ a ready-made layout for one use (hover an item for its description). Presets and the default
    layout are made for Medium cells. On another cell size they are converted to it, and cards that no longer fit are
    left out:
@@ -104,27 +128,29 @@ To change it:
    | **Downloads** | big download and upload speeds, drive writes and free space |
    | **Desk clock** | a big clock with date and uptime, CPU / GPU load and temperature, RAM (no separators) |
    | **Dashboard** | the three overview cards, the standard header, fans and drive temperatures in a footer |
+   | **Local AI** | every cell used, made on Extra small cells: clock, date, uptime and network in a top strip; a drives card (both drives, board temperature, CPU and GPU loads, GPU temperatures and power limits, power); the CPU card with the loaded LM Studio model; both GPU cards with VRAM; GPU memory temperatures and RAM on the right; temperatures and fans in a bottom strip |
 
-   **Canvas ▸ Flip layout** ▸ Left ↔ right / Top ↔ bottom mirrors the whole canvas.
-   **Canvas ▸ Fill empty space with** ▸ a group (Fans, Temperatures…) adds a card for each of its readings not on the
+   **Layout ▸ Flip layout** ▸ Left ↔ right / Top ↔ bottom mirrors the whole canvas.
+   **Layout ▸ Fill empty space with** ▸ a group (Fans, Temperatures…) adds a card for each of its readings not on the
    canvas yet, in the free cells, until it's full.
-   **Canvas ▸ My layouts** keeps up to 3 layouts of your own: **Save current layout here** stores the canvas (cards,
+   **Layout ▸ My layouts** keeps up to 3 layouts of your own: **Save current layout here** stores the canvas (cards,
    lines, legacy separator readings, styles and cell size) in a slot at once, even while locked. Enter an optional name
    when saving; it appears in the slot menu and can be changed when saving again. **Load** brings it back (unlocked)
    and **Clear** empties the slot. **Export current layout to file…** / **Import layout from file…** save a layout to a
    JSON file and read it back, to keep a copy or move it to another PC.
    A preset replaces the whole layout (lines, cards, legacy readings placed in separators) at once; adjust it as you like, then
    lock to save it. Until you lock, restarting the panel brings back the last saved layout.
-6. **Canvas ▸ Temperatures in °F** shows every temperature in °F, **Network in Mbit/s** shows network speeds in
+6. **Display ▸ Temperatures in °F** shows every temperature in °F, **Network in Mbit/s** shows network speeds in
    megabits rather than KB/s, and **Show peak markers** turns the peak marks on
-   gauges and RAM / VRAM bars on or off, **24-hour clock** shows 13:05:09 instead of 1:05:09 PM, and **Brightness** ▸
+   gauges and RAM / VRAM bars on or off, **Show edit outlines** shows or hides the dashed boxes drawn around head
+   stats and free cells while the panel is unlocked, **24-hour clock** shows 13:05:09 instead of 1:05:09 PM, and **Brightness** ▸
    100 / 75 / 50 / 25 % dims the whole panel, for a dark room (all saved at once, and they work while locked).
-   **Canvas ▸ Cell size** ▸ Extra small / Small / Medium / Large / Extra large changes the size of the grid's cells (and of the
+   **Layout ▸ Cell size** ▸ Extra small / Small / Medium / Large / Extra large changes the size of the grid's cells (and of the
    dashed "+" placeholders) at once. Cards keep about the same place and size.
    Keyboard: click a card to select it, then the **arrow keys** move it one cell, **Delete** removes it
    and **Ctrl+D** duplicates it.
-   Made a mistake? **Canvas ▸ Undo** (Ctrl+Z) and **Redo** (Ctrl+Y) step through your last 30 canvas changes.
-7. Check **Canvas ▸ Lock panel**: the layout is saved — lines, cell size, cards and any legacy separator readings.
+   Made a mistake? The panel menu's **Undo** (Ctrl+Z) and **Redo** (Ctrl+Y) step through your last 30 canvas changes.
+7. Check **Lock panel** in the panel menu: the layout is saved — lines, cell size, cards and any legacy separator readings.
    Free cells and empty card placeholders disappear.
 
 Changes made while unlocked show at once but are **only saved when you lock** the panel: if it restarts while
@@ -132,7 +158,7 @@ unlocked, it comes back with the last locked layout. The layout lives in `panel-
 settings; **Reset panel** (or deleting the file) brings back the blank canvas on Medium cells. A layout saved before
 cell sizes existed loads on Medium cells, unchanged. A grid saved on the former large cells
 (9 × 3) is converted once when loaded: columns doubled, rows scaled to the new grid, contents kept. A grid saved by the previous version
-loads without a header: use **Canvas ▸ Default layout** or add a horizontal line. Empty separators saved by older
+loads without a header: use **Layout ▸ Default layout** or add a horizontal line. Empty separators saved by older
 versions load as movable gap lines; separators with readings remain as reading strips without empty-cell placeholders.
 
 ## How it fits together
@@ -285,14 +311,17 @@ Each rotates at 1 MB to `*.log.1`.
 | `--topmost` | Keep the panel above other windows. |
 | `--mock` | Show mock values; no service connection. |
 | `--render out.png` | Draw the mock panel to a PNG, then exit (layout checks without the bar screen). |
+| `--move-to <target>` | Move the panel to a monitor: `primary`, `auto` (the automatic placement), a number as in **Move to monitor** (`1`, `2`…) or a device name (`DISPLAY3`). If the panel is running it moves at once and this command exits, printing the result (exit code 0 when done, 1 if the monitor isn't found); otherwise the panel starts there. Works while the panel is locked. Example: `"C:\Program Files\PcStatDisplay\Panel\PcStatDisplay.exe" --move-to primary`. |
 
 ## Right-click menu
 
-Right-click anywhere on the panel:
+Right-click anywhere on the panel, or click the panel's **tray icon** (a small ring gauge in the notification area).
+The tray icon opens the same menu, so everything stays reachable when the panel is on a screen you can't easily get
+to. Double-click the icon to bring the panel to the front, and hover it to see which monitor the panel is on.
 
 | Item | Does |
 | --- | --- |
-| **Canvas** | The one place for every canvas change. First, while unlocked, the actions for what you right-clicked: a **card** (Show, Size, Remove), a **free cell** (Add card, Add horizontal / vertical line), a **line** (Full length, Remove), or a **placeholder** in an overview card (a reading, or Empty). Then **Lock panel** — while checked the panel can't be moved (dragging and double-clicking do nothing, **Move to monitor** is greyed out) and the canvas can't be changed; checking it **saves the layout** — then **Default layout** (top separator + default cards), **Blank canvas**, **Layout presets** ▸ (10 ready-made layouts: Gaming, Streaming, AI server, Rendering, Overclocking, Thermals, Storage, Downloads, Desk clock, Dashboard), and **Cell size** ▸, greyed out while locked. See [Building your layout](#building-your-layout). |
+| **Right-click menus** | While unlocked, a right-click on a **card**, its **load gauge**, a **head stat**, a **placed reading** or its placeholder, a **line** or a **free cell** shows only that element's options, then **Panel menu…**. On the background (or anything while locked) the **panel menu** opens: **Lock panel** (while checked the panel can't be moved or changed; checking it **saves the layout**), **Undo** / **Redo**, **Layout ▸** (Default layout, Blank canvas, Layout presets, My layouts, Fill empty space with, Flip layout, Cell size, Margin; greyed out while locked), **Display ▸** (Brightness, °F, Mbit/s, 24-hour clock, peak markers), **Screen ▸** (Move to monitor, Identify monitors, Rotate screen, portrait turn). See [Building your layout](#building-your-layout). |
 | **Move to monitor** | Puts the panel at the top-left corner of the chosen monitor, scaled to the largest size that fits it without distortion (e.g. 1920×600 on a 1920×1080 screen; the rest of the screen stays desktop), and remembers it. On a portrait monitor the panel is turned 90° to fit. **Automatic** goes back to the 1280×400 monitor, else a 400×1280 one (turned), or 1280×400 on the primary monitor if there is neither. Monitors are numbered left to right. |
 | **Identify monitors** | Shows a label on every monitor for 10 seconds with its number (the same as in **Move to monitor**), its model name (or `DISPLAYn` if Windows doesn't report one) and its resolution. The labels don't take focus or block clicks, and work while the position is locked. |
 | **Rotate screen** | **90° right** / **90° left** turns the Windows orientation of the monitor the panel is on (as in Settings → Display → Display orientation), clockwise or counter-clockwise. The panel remembers it for that monitor and puts it back at start if Windows lost it (e.g. after a driver update); the other item turns it back. Works while locked. If the panel says the driver doesn't support the orientation, that monitor can't be rotated from Windows. |

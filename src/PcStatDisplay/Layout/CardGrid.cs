@@ -27,6 +27,30 @@ public sealed record GridCard(string Content, int Col, int Row, int W, int H,
     [JsonIgnore]
     public CellSize CellSize { get; init; } = CellSize.Medium;
 
+    /// <summary>The card's renamed labels: default text ("CPU TEMP", "Tctl"…) → the text shown (Canvas ▸ Rename labels).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, string>? Labels { get; init; }
+
+    /// <summary>How the card draws its gauges, readings placed in it included (Gauge style); null: the default (rings for gauges, a bar in a reading tile).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public GaugeShape? Gauge { get; init; }
+
+    /// <summary>True: memory readings on the card (RAM, VRAM, readings placed in it included) show the total too ("11.6 / 64 GB").</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ShowTotal { get; init; }
+
+    /// <summary>True: the card's readings show their maximum too ("62 / 95°C"; readings placed in it included).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ShowMax { get; init; }
+
+    /// <summary>A single reading card's own maximum, in the reading's unit (Set maximum); null: the rated one.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public double? Max { get; init; }
+
+    /// <summary>A text card's text (Canvas ▸ Edit text); null: empty.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Text { get; init; }
+
     /// <summary>A plain card: no background, border or colour tint, its content straight on the panel; a plain separator: no colour line (Canvas ▸ Plain).</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Plain { get; init; }
@@ -34,7 +58,27 @@ public sealed record GridCard(string Content, int Col, int Row, int W, int H,
     /// <summary>The cells taken by the head of an overview card (its variant's minimum size, top-left); null for other contents.</summary>
     [JsonIgnore]
     public (int W, int H)? HeadSize => CardCatalog.Find(Content) is { Kind: CardKind.Cpu or CardKind.Gpu1 or CardKind.Gpu2 } c
-        && CardContent.MinCells(c.VariantFor(W, H, CellSize), CellSize) is var v ? (Math.Min(v.W, W), Math.Min(v.H, H)) : null;
+        && CardContent.MinCells(c.VariantFor(W, H, CellSize), CellSize) is var v
+            ? (Math.Min(GaugeOnly ? Math.Min(v.W, v.H) : v.W, W), Math.Min(v.H, H)) : null;
+
+    /// <summary>
+    /// True for a CPU / GPU card whose head shows a gauge with stats beside it, every one of them emptied: the head is then
+    /// only the gauge (as many columns as rows), and the stats' columns become free cells like the rest of the card.
+    /// </summary>
+    [JsonIgnore]
+    public bool GaugeOnly => CardCatalog.Find(Content) is { Kind: CardKind.Cpu or CardKind.Gpu1 or CardKind.Gpu2 } c
+        && ShownHeadStats(c.Kind, c.VariantFor(W, H, CellSize).Name) is { Length: > 0 } shown
+        && shown.All(s => HeadAt(s) == HeadStats.Cleared);
+
+    /// <summary>The head stats a variant shows: the gauge variant 0 and 1 (CPU) or 0 and 2 (GPU), the full head all of them.</summary>
+    public static int[] ShownHeadStats(CardKind kind, string variant) => (variant, kind) switch
+    {
+        ("gauge", CardKind.Cpu) => [0, 1],
+        ("gauge", _) => [0, 2],
+        ("head", CardKind.Cpu) => [0, 1, 2],
+        ("head", _) => [0, 1, 2, 3, 4],
+        _ => [],
+    };
 
     /// <summary>True for an overview card bigger than its head: the cells outside the head hold placed readings.</summary>
     [JsonIgnore]
@@ -270,11 +314,20 @@ public sealed record CardGrid(IReadOnlyList<GridCard> Cards,
     [JsonIgnore]
     public (int W, int H) MinCard => CellScale.MinCard(CellSize);
 
-    /// <summary>The smallest size of a content on <paramref name="size"/> cells: one cell for a separator, else its simplest variant's minimum (2×1 Medium cells).</summary>
+    /// <summary>
+    /// The smallest width and height of a content on <paramref name="size"/> cells: one cell for a separator, else the
+    /// smallest its variants need (2×1 Medium cells; a temperature 2 wide or 1 tall: not every size above it fits, see <see cref="SizeFits"/>).
+    /// </summary>
     public static (int W, int H) MinSizeOf(string content, CellSize size) =>
         Separators.Is(content) ? (1, 1) : CardCatalog.Find(content) is { } c
-            ? c.Kind == CardKind.DriveOverview ? (3, 7) : CardContent.MinCells(c.Variants[0], size)
+            ? c.Kind == CardKind.DriveOverview ? (3, 7) : c.MinSize(size)
             : CellScale.MinCard(size);
+
+    /// <summary>True if a <paramref name="w"/>×<paramref name="h"/> card of <paramref name="content"/> has a variant to draw (at least its minimum otherwise).</summary>
+    public static bool SizeFits(string content, int w, int h, CellSize size) =>
+        CardCatalog.Find(content) is { Kind: not (CardKind.Separator or CardKind.DriveOverview) } c && !Separators.Is(content)
+            ? c.Fits(w, h, size)
+            : MinSizeOf(content, size) is var m && w >= m.W && h >= m.H;
 
     /// <summary>The smallest size of <paramref name="card"/> on this grid's cells.</summary>
     public (int W, int H) MinSizeOf(GridCard card) => MinSizeOf(card.Content, CellSize);
@@ -296,7 +349,7 @@ public sealed record CardGrid(IReadOnlyList<GridCard> Cards,
 
     public static readonly CardGrid Empty = new([]);
 
-    public bool InBounds(GridCard c) => MinSizeOf(c) is var min && c.Col >= 0 && c.Row >= 0 && c.W >= min.W && c.H >= min.H
+    public bool InBounds(GridCard c) => SizeFits(c.Content, c.W, c.H, CellSize) && c.Col >= 0 && c.Row >= 0
         && c.Col + c.W <= Columns && c.Row + c.H <= Rows;
 
     /// <summary>
@@ -447,8 +500,13 @@ public sealed record CardGrid(IReadOnlyList<GridCard> Cards,
         return this with { Cards = Cards.Select((c, i) => i == index ? c with { Head = head } : c).ToList() };
     }
 
+    /// <summary>Puts card <paramref name="index"/>'s head stats back to their defaults; readings placed where they go are removed.</summary>
+    public CardGrid RestoreHead(int index) =>
+        index < 0 || index >= Cards.Count || Cards[index].Head is null ? this
+            : this with { Cards = Cards.Select((c, i) => i == index ? (c with { Head = null }).FitInner() : c).ToList() };
+
     /// <summary>
-    /// Converts a grid saved on the former large cells (9 × 3) to the small cells: columns ×2, rows scaled from 3 to
+    /// Converts a grid saved on the former large cells (9 × 3) to thesmall cells: columns ×2, rows scaled from 3 to
     /// <paramref name="rows"/> and rounded to whole cells, contents and placeholder readings kept. Cards that end up
     /// overlapping or too small are dropped later by <see cref="Normalise"/>.
     /// </summary>
@@ -492,6 +550,13 @@ public sealed record CardGrid(IReadOnlyList<GridCard> Cards,
             var r = from.Rect(c);
             var (col, w) = Span(r.Left - from.Area.X, r.Right - from.Area.X, pw, minW, to.Columns);
             var (row, h) = Span(r.Top - from.Area.Y, r.Bottom - from.Area.Y, ph, minH, to.Rows);
+            if (!SizeFits(c.Content, w, h, to.Size) && CardCatalog.Find(c.Content) is { } content)
+            {
+                // between two sizes a variant fits (a temperature's 3×1 and 2×2): grow to the nearest that does
+                var (gw, gh) = content.GrowToFit(w, h, to.Size);
+                (col, w) = Span(r.Left - from.Area.X, r.Right - from.Area.X, pw, gw, to.Columns);
+                (row, h) = Span(r.Top - from.Area.Y, r.Bottom - from.Area.Y, ph, gh, to.Rows);
+            }
             var inner = c.Inner?.Select(i =>
             {
                 var ir = from.Rect(i) with { X = i.Col * (from.CellW + Gap), Y = i.Row * (from.CellH + Gap) };
@@ -584,6 +649,20 @@ public sealed record CardGrid(IReadOnlyList<GridCard> Cards,
         }).ToList(),
     };
 
+    /// <summary>Gives card <paramref name="index"/> renamed labels (default text → text shown); entries with an empty or unchanged text are dropped, none: the defaults.</summary>
+    public CardGrid SetLabels(int index, IReadOnlyDictionary<string, string>? labels)
+    {
+        if (index < 0 || index >= Cards.Count) return this;
+        var kept = labels?.Where(kv => !string.IsNullOrWhiteSpace(kv.Value) && kv.Value.Trim() != kv.Key)
+            .ToDictionary(kv => kv.Key, kv => kv.Value.Trim());
+        return WithCard(index, Cards[index] with { Labels = kept is { Count: > 0 } ? kept : null });
+    }
+
+    /// <summary>Gives text card <paramref name="index"/> its text (empty: none).</summary>
+    public CardGrid SetText(int index, string? text) =>
+        index < 0 || index >= Cards.Count ? this
+            : WithCard(index, Cards[index] with { Text = string.IsNullOrWhiteSpace(text) ? null : text.Trim() });
+
     /// <summary>Removes every reading placed in card or separator <paramref name="index"/>.</summary>
     public CardGrid ClearReadings(int index) =>
         index < 0 || index >= Cards.Count || Cards[index].Inner is null ? this : WithCard(index, Cards[index] with { Inner = null });
@@ -595,6 +674,28 @@ public sealed record CardGrid(IReadOnlyList<GridCard> Cards,
     /// <summary>Gives card <paramref name="index"/> the plain style (no background, border or tint; for a separator, no colour line) or the usual one.</summary>
     public CardGrid SetPlain(int index, bool plain) =>
         index < 0 || index >= Cards.Count ? this : WithCard(index, Cards[index] with { Plain = plain });
+
+    /// <summary>Gives card <paramref name="index"/> gauges of <paramref name="shape"/> (stored: a reading tile's default is a bar, a gauge's a ring).</summary>
+    public CardGrid SetGauge(int index, GaugeShape shape) =>
+        index < 0 || index >= Cards.Count ? this : WithCard(index, Cards[index] with { Gauge = shape });
+
+    /// <summary>Makes the memory readings of card <paramref name="index"/> show their total ("11.6 / 64 GB") or only the used amount.</summary>
+    public CardGrid SetShowTotal(int index, bool show) =>
+        index < 0 || index >= Cards.Count ? this : WithCard(index, Cards[index] with { ShowTotal = show });
+
+    /// <summary>Makes card <paramref name="index"/>'s readings show their maximum ("62 / 95°C") or only their value.</summary>
+    public CardGrid SetShowMax(int index, bool show) =>
+        index < 0 || index >= Cards.Count ? this : WithCard(index, Cards[index] with { ShowMax = show });
+
+    /// <summary>Gives card <paramref name="index"/> its own maximum (null: the rated one).</summary>
+    public CardGrid SetMax(int index, double? max) =>
+        index < 0 || index >= Cards.Count ? this : WithCard(index, Cards[index] with { Max = max });
+
+    /// <summary>Gives every card (not separators) gauges of <paramref name="shape"/>.</summary>
+    public CardGrid SetGaugeAll(GaugeShape shape) => this with
+    {
+        Cards = Cards.Select(c => c.IsSeparator ? c : c with { Gauge = shape }).ToList(),
+    };
 
     public CardGrid Remove(int index) =>
         index < 0 || index >= Cards.Count ? this : this with { Cards = Cards.Where((_, i) => i != index).ToList() };

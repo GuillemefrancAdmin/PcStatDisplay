@@ -11,7 +11,7 @@ public class CardCatalogTests
         var ids = CardCatalog.All.Select(c => c.Id).ToList();
         Assert.Equal(ids.Count, ids.Distinct().Count());
         Assert.All(SensorCatalog.All, d => Assert.True(CardCatalog.IsKnown(d.Id), d.Id));
-        Assert.Equal(["overview.cpu", "overview.gpu1", "overview.gpu2", "overview.fans", "overview.storage", "overview.drives", "overview.network"],
+        Assert.Equal(["overview.cpu", "overview.gpu1", "overview.gpu2", "overview.fans", "overview.storage", "overview.drives", "overview.network", "text"],
             CardCatalog.All.Where(c => c.Group == CardCatalog.OverviewGroup).Select(c => c.Id));
     }
 
@@ -21,8 +21,13 @@ public class CardCatalogTests
         foreach (var c in CardCatalog.All.Where(c => c.Kind != CardKind.Separator))
         {
             Assert.Equal((2, 1), (c.Variants[0].MinW, c.Variants[0].MinH));
-            for (int i = 1; i < c.Variants.Count; i++)
-                Assert.True(c.Variants[i].MinW * c.Variants[i].MinH > c.Variants[i - 1].MinW * c.Variants[i - 1].MinH, c.Id);
+            // the Medium-sized variants grow; a temperature's pixel-sized strip and mini (two shapes, either may be larger)
+            // come first and are both drawn smaller than its line
+            var sized = c.Variants.Where(v => v.PxW == 0).ToList();
+            for (int i = 1; i < sized.Count; i++)
+                Assert.True(sized[i].MinW * sized[i].MinH > sized[i - 1].MinW * sized[i - 1].MinH, c.Id);
+            double Area(CardVariant v) => v.Design.W * v.Design.H;
+            Assert.All(c.Variants.TakeWhile(v => v.PxW > 0), v => Assert.True(Area(v) < Area(sized[0]), $"{c.Id} {v.Name}"));
             Assert.True(c.DefaultSize.W >= GridGeometry.Standard.MinCard.W && c.DefaultSize.H >= GridGeometry.Standard.MinCard.H
                 && c.DefaultSize.W <= GridGeometry.DefaultColumns && (c.Kind == CardKind.DriveOverview || c.DefaultSize.H <= GridGeometry.DefaultRows), c.Id);
         }

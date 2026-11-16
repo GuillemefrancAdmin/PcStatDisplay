@@ -83,6 +83,13 @@ public static class CellScale
 
     public static (int W, int H) Cells(CellSize size, (int W, int H) medium) => Cells(size, medium.W, medium.H);
 
+    /// <summary>The fewest cells of <paramref name="size"/> spanning at least <paramref name="w"/> × <paramref name="h"/> px (on its reference grid).</summary>
+    public static (int W, int H) CellsFor(CellSize size, double w, double h)
+    {
+        var r = Reference(size);
+        return (Count(w, r.CellW), Count(h, r.CellH));
+    }
+
     /// <summary>The smallest card on <paramref name="size"/> cells (2×1 on Medium).</summary>
     public static (int W, int H) MinCard(CellSize size) => Cells(size, 2, 1);
 

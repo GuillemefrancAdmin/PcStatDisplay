@@ -413,4 +413,29 @@ public class CellSizeTests
         Assert.Equal(System.Text.Json.JsonSerializer.Serialize(grid.Cards), System.Text.Json.JsonSerializer.Serialize(lr.Flip(true).Cards));
         for (int i = 0; i < lr.Cards.Count; i++) Assert.True(lr.Fits(lr.Cards[i], i));
     }
+
+    [Fact]
+    public void Lines_sit_in_the_gaps_and_take_no_cell()
+    {
+        var grid = new CardGrid([new("temp.tctl", 0, 0, 2, 2)]).AddLine(true, 3, 1).AddLine(false, 17, 4);
+        Assert.Equal([new GridLine(true, 2, 0, 18), new GridLine(false, 17, 0, 5)], grid.Lines);   // under row 2; left of the last column
+        Assert.True(grid.Fits(new GridCard("temp.vrm", 2, 1, 2, 2)));                               // cards still go across a line
+        Assert.Equal(new GridLine(true, 4, 3, 5), grid.SetLine(0, new GridLine(true, 4, 3, 5)).Lines![0]);
+        Assert.Same(grid, grid.SetLine(0, new GridLine(true, 5, 0, 18)));                           // row 5 has no gap below
+        Assert.Same(grid, grid.SetLine(0, new GridLine(true, 2, 15, 4)));                           // past the last column
+        Assert.Single(grid.RemoveLine(0).Lines!);
+        Assert.Null(grid.RemoveLine(0).RemoveLine(0).Lines);
+
+        // flips, cell sizes and saving keep them
+        var lr = grid.Flip(horizontal: true);
+        Assert.Equal([new GridLine(true, 2, 0, 18), new GridLine(false, 1, 0, 5)], lr.Lines);
+        var tb = grid.Flip(horizontal: false);
+        Assert.Equal(new GridLine(true, 3, 0, 18), tb.Lines![0]);
+        var large = grid.ConvertTo(CanvasGeometry.For(CellSize.Medium).Grid, CanvasGeometry.For(CellSize.Large).Grid);
+        Assert.All(large.Lines!, l => Assert.True(l.Fits(large.Columns, large.Rows), $"{l}"));
+        Assert.Equal(14, large.Lines![0].Length);                                                    // still the full width
+        // a smaller grid moves lines inside it, or drops one with no gap left
+        Assert.Equal(new GridLine(false, 9, 0, 3), grid.WithBounds(10, 3).Lines![1]);
+        Assert.Single(grid.WithBounds(18, 1).Lines!);
+    }
 }

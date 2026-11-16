@@ -6,9 +6,27 @@ namespace PcStatDisplay.Layout;
 /// </summary>
 public sealed record LayoutPreset(string Id, string Name, string Tooltip, CardGrid Grid, PanelBars Bars)
 {
-    /// <summary>The preset on <paramref name="size"/> cells: each bar a separator at its place, the cards converted past them.</summary>
-    public CardGrid On(CellSize size, Action<string>? warn = null) =>
-        BarLayout.ToSeparators(Grid, Bars, BarLayout.AuthoredGrid(Bars), size, warn);
+    /// <summary>
+    /// A preset written directly as cards, separators and lines on its own cell size (<see cref="CardGrid.CellSize"/>,
+    /// no margin), rather than as former bars: <see cref="Grid"/> is then that grid and <see cref="Bars"/> none.
+    /// </summary>
+    public bool IsNative { get; init; }
+
+    /// <summary>A preset written as a grid of today's cards, separators and lines on <paramref name="grid"/>'s cell size.</summary>
+    public static LayoutPreset FromGrid(string id, string name, string tooltip, CardGrid grid) =>
+        new(id, name, tooltip, grid, PanelBars.None) { IsNative = true };
+
+    /// <summary>The grid a native preset was written on (its cell size, no margin).</summary>
+    public GridGeometry AuthoredOn => CanvasGeometry.For(Grid.CellSize, null).Grid;
+
+    /// <summary>The preset on <paramref name="size"/> cells: each bar a separator at its place, the cards converted past them
+    /// (a native preset: converted from the cells it was written on).</summary>
+    public CardGrid On(CellSize size, Action<string>? warn = null)
+    {
+        if (!IsNative) return BarLayout.ToSeparators(Grid, Bars, BarLayout.AuthoredGrid(Bars), size, warn);
+        var to = CanvasGeometry.For(size).Grid;
+        return Grid.ConvertTo(AuthoredOn, to, warn) with { CellSize = size, Columns = to.Columns, Rows = to.Rows };
+    }
 }
 
 /// <summary>
@@ -125,5 +143,34 @@ public static class LayoutPresets
             new CardGrid([C("overview.cpu", 0, 0, 6, 4), C("overview.gpu1", 6, 0, 6, 4), C("overview.gpu2", 12, 0, 6, 4)], 18, 4),
             new PanelBars(Header: true, Footer: true, HeaderSlots: StandardHeader,
                 FooterSlots: ["fan.aio", "fan.cpu", "fan.chassis3", "fan.chassis5", "drive1.temp", "drive2.temp"])),
+
+        // from the user's own "Local AI completed" layout, written on Extra small cells (30 × 9) with lines between the
+        // cards, every cell used: a header and a footer strip, the overview cards as wide as their head (no 2-column strip
+        // too narrow for a reading), memory temperatures and RAM in a column on the right
+        LayoutPreset.FromGrid("local-ai", "Local AI",
+            "Clock, date, uptime and network on top; the drives; the CPU card with the loaded LM Studio model; both GPUs with VRAM; GPU memory temperatures and RAM; temperatures and fans at the bottom.",
+            new CardGrid(
+            [
+                C(Separators.Horizontal, 0, 0, 30, 1,
+                    C("sys.clock", 0, 0, 6, 1), C("sys.date", 6, 0, 6, 1), C("sys.uptime", 12, 0, 6, 1), C("net.down", 18, 0, 6, 1), C("net.up", 24, 0, 6, 1)),
+                new GridCard("overview.drives", 0, 1, 3, 7, Head:
+                [                                                                       // one reading per cell, 3 a row
+                    // drives (model loading: reads), then what an AI workload pushes: loads, temperatures, power limits, power
+                    "drive1.used", "drive1.free", "drive1.temp",  "drive1.read", "drive1.write", "temp.board",
+                    "drive2.used", "drive2.free", "drive2.temp",  "drive2.read", "drive2.write", "cpu.load",
+                    "gpu1.load", "gpu2.load", "gpu1.temp",        "gpu1.limit", "gpu2.limit", "gpu2.temp",
+                    "cpu.power", "gpu1.power", "gpu2.power",
+                ]),
+                C("overview.cpu", 3, 1, 7, 7, C("lmstudio.model", 0, 5, 7, 2)),
+                C("overview.gpu1", 10, 1, 7, 7, C("gpu1.vram", 0, 5, 7, 2)),
+                C("overview.gpu2", 17, 1, 7, 7, C("gpu2.vram", 0, 5, 7, 2)),
+                C("gpu1.memtemp", 24, 1, 6, 2), C("gpu2.memtemp", 24, 3, 6, 2), C("ram.used", 24, 5, 6, 3),
+                C(Separators.Horizontal, 0, 8, 30, 1,
+                    C("temp.tctl", 0, 0, 5, 1), C("temp.vrm", 5, 0, 5, 1), C("fan.aio", 10, 0, 5, 1),
+                    C("fan.cpu", 15, 0, 5, 1), C("gpu1.fan", 20, 0, 5, 1), C("gpu2.fan", 25, 0, 5, 1)),
+            ], CanvasGeometry.For(CellSize.ExtraSmall, null).Grid.Columns, CanvasGeometry.For(CellSize.ExtraSmall, null).Grid.Rows, CellSize.ExtraSmall,
+            [
+                new GridLine(false, 3, 1, 7), new GridLine(false, 10, 1, 7), new GridLine(false, 17, 1, 7), new GridLine(false, 24, 1, 7),
+            ])),
     ];
 }

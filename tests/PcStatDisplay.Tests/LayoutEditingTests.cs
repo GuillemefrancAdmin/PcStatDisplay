@@ -40,17 +40,19 @@ public sealed class LayoutEditingTests : IDisposable
         w.Panel.UpdateLayout();
     }
 
+    /// <summary>The item <paramref name="header"/> of <paramref name="menu"/>, else of its submenus (the panel menu groups its items).</summary>
     static MenuItem Item(ItemsControl menu, string header) =>
-        menu.Items.OfType<MenuItem>().Single(i => (string)i.Header == header);
+        menu.Items.OfType<MenuItem>().SingleOrDefault(i => (string)i.Header == header) ?? MainWindow.FindItem(menu, header)
+        ?? throw new Xunit.Sdk.XunitException($"no menu item {header}");
 
     static void Click(MenuItem item) => item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
 
     static void Open(ContextMenu menu) => menu.RaiseEvent(new RoutedEventArgs(ContextMenu.OpenedEvent, menu));
 
     /// <summary>The Canvas menu as a right-click on <paramref name="on"/> opens it (null: the background).</summary>
-    static MenuItem CanvasMenu(MainWindow w, DependencyObject? on = null) => w.CanvasMenuFor(on);
+    static ItemsControl CanvasMenu(MainWindow w, DependencyObject? on = null) => w.CanvasMenuFor(on);
 
-    static MenuItem LockItem(MainWindow w) => Item(CanvasMenu(w), "Lock panel");
+    static MenuItem LockItem(MainWindow w) => w.MenuItemNamed("Lock panel");
 
     static string[] Headers(ItemsControl menu) => menu.Items.OfType<MenuItem>().Select(i => (string)i.Header).ToArray();
 
@@ -85,7 +87,7 @@ public sealed class LayoutEditingTests : IDisposable
         Assert.Equal(24, w.Panel.FreeCells.Count());
 
         // Add Storage on (0,1), under the header separator: its default 8×4 doesn't fit (column 7 is GPU 1), so 6×4.
-        Click(Item(Item(Item(CanvasMenu(w, CellAt(w, 0, 1)), "Add card"), "Overviews"), "Storage"));
+        Click(Item(Item(CanvasMenu(w, CellAt(w, 0, 1)), "Overviews"), "Storage"));
         var storage = CardOf(w, "overview.storage");
         Assert.Equal((6, 4), (storage.Card.W, storage.Card.H));
 
@@ -392,7 +394,7 @@ public sealed class LayoutEditingTests : IDisposable
     {
         var w = Open();
         Click(CellSizeItem(w, "Extra small"));
-        Click(Item(Item(Item(CanvasMenu(w, CellAt(w, 0, 0)), "Add card"), "Overviews"), "Drive overview (3×7)"));
+        Click(Item(Item(CanvasMenu(w, CellAt(w, 0, 0)), "Overviews"), "Drive overview (3×7)"));
         Refresh(w);
         var bindingFrame = new DispatcherFrame();
         w.Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, new Action(() => bindingFrame.Continue = false));
@@ -551,7 +553,7 @@ public sealed class LayoutEditingTests : IDisposable
         Assert.Equal([new GridCard("temp.tctl", 0, 0, 2, 2)], w.Panel.SeparatorViews.Single(x => !x.Card.IsHorizontal).Card.Inner);
 
         // A separator's menu: its name, Size and Remove (no Show).
-        Assert.Equal(["Horizontal separator", "Fill with", "Clear readings", "Size", "Plain (no colour line)", "Duplicate", "Remove", "Lock panel"], Headers(CanvasMenu(w, w.Panel.SeparatorViews.First())).Take(8));
+        Assert.Equal(["Horizontal separator", "Fill with", "Clear readings", "Size", "Plain (no colour line)", "Duplicate", "Remove", "Panel menu…"], Headers(CanvasMenu(w, w.Panel.SeparatorViews.First())).Take(8));
 
         // Plain: the colour line goes, the readings stay
         static int Lines(CardView v) => v.Children.OfType<System.Windows.Shapes.Rectangle>().Count(r => r.Fill is System.Windows.Media.LinearGradientBrush);
@@ -592,24 +594,35 @@ public sealed class LayoutEditingTests : IDisposable
     });
 
     [Fact]
-    public void One_Canvas_menu_holds_every_canvas_action() => TestUi.Run(() =>
+    public void A_right_click_shows_only_the_options_of_what_it_hits() => TestUi.Run(() =>
     {
         var w = Open();
-        // Top level: Canvas first, no separate Lock or Layout items.
-        var top = Headers(w.ContextMenu);
-        Assert.Equal("Canvas", top[0]);
-        Assert.DoesNotContain("Lock panel", top);
-        Assert.DoesNotContain("Layout", top);
+        // Background: the panel menu, grouped: lock and undo, Layout, Display, Screen, then the app.
+        Assert.Equal(["Lock panel", "Undo", "Redo", "Layout", "Display", "Screen", "Restart panel", "Restart sensor service", "Reset panel", "Close panel"], Headers(CanvasMenu(w)));
+        Assert.Equal(["Default layout", "Blank canvas", "Layout presets", "My layouts", "Fill empty space with", "Flip layout", "Cell size", "Margin"], Headers(Item(CanvasMenu(w), "Layout")));
+        Assert.Equal(["Brightness", "Temperatures in °F", "Network in Mbit/s", "24-hour clock", "Show peak markers", "Show edit outlines"], Headers(Item(CanvasMenu(w), "Display")));
+        Assert.Equal(["Move to monitor", "Identify monitors", "Rotate screen", "Turn panel left on portrait screens"], Headers(Item(CanvasMenu(w), "Screen")));
 
-        // Background: lock, layouts, bars; no element section.
-        Assert.Equal(["Lock panel", "Undo", "Redo", "Default layout", "Blank canvas", "Layout presets", "My layouts", "Fill empty space with", "Flip layout", "Cell size", "Temperatures in °F", "Network in Mbit/s", "Show peak markers", "24-hour clock", "Brightness"], Headers(CanvasMenu(w)));
+        // Free cell: its own menu, the catalogue groups straight in it, the lines, then the way to the panel menu.
+        var cell = Headers(CanvasMenu(w, CellAt(w, 0, 0)));
+        Assert.Equal("Free cell", cell[0]);
+        Assert.Contains("Overviews", cell);
+        Assert.Equal(["Add horizontal line", "Add vertical line", "Panel menu…"], cell.TakeLast(3));
+        Assert.DoesNotContain("Lock panel", cell);
 
-        // Free cell: only cards and movable gap lines can be added.
-        Assert.Equal(["Free cell", "Add card", "Add horizontal line", "Add vertical line", "Lock panel"], Headers(CanvasMenu(w, CellAt(w, 0, 0))).Take(5));
-
-        // Card: its name, then Show, Size, Remove.
+        // Card: only its own options.
         Click(Item(CanvasMenu(w), "Default layout"));
-        Assert.Equal(["GPU 1 card", "Show", "Size", "Plain (no background)", "Duplicate", "Remove", "Lock panel"], Headers(CanvasMenu(w, CardOf(w, "overview.gpu1"))).Take(7));
+        Assert.Equal(["GPU 1 card", "Show", "Rename labels…", "Show total memory (11.6 / 64 GB)", "Size", "Plain (no background)", "Duplicate", "Remove", "Panel menu…"], Headers(CanvasMenu(w, CardOf(w, "overview.gpu1"))));
+
+        // Its load gauge: only the gauge's options.
+        var gaugeMenu = CanvasMenu(w, Gauges(CardOf(w, "overview.gpu1")).Single());
+        Assert.Equal(["GPU 1 load gauge", "Gauge style", "Panel menu…"], Headers(gaugeMenu));
+        Assert.Equal(["Ring", "Bar", "Rings on every card", "Bars on every card"], Headers(Item(gaugeMenu, "Gauge style")));
+
+        // Locked: the panel menu wherever the right-click lands.
+        LockItem(w).IsChecked = true;
+        Assert.Equal("Lock panel", Headers(CanvasMenu(w, CardOf(w, "overview.gpu1")))[0]);
+        LockItem(w).IsChecked = false;
 
         // A reading in a separator: "Placeholder", the reading groups, Empty.
         var header = w.Panel.SeparatorViews.Single();
@@ -627,9 +640,9 @@ public sealed class LayoutEditingTests : IDisposable
     public void Adding_where_not_even_2x1_fits_does_nothing() => TestUi.Run(() =>
     {
         var w = Open();
-        Click(Item(Item(Item(CanvasMenu(w, CellAt(w, 17, 0)), "Add card"), "Temperatures"), "CPU Tctl"));
+        Click(Item(Item(CanvasMenu(w, CellAt(w, 17, 0)), "Temperatures"), "CPU Tctl"));
         Assert.Empty(w.Panel.Cards);
-        Click(Item(Item(Item(CanvasMenu(w, CellAt(w, 16, 4)), "Add card"), "Temperatures"), "CPU Tctl"));
+        Click(Item(Item(CanvasMenu(w, CellAt(w, 16, 4)), "Temperatures"), "CPU Tctl"));
         Assert.Equal(new GridCard("temp.tctl", 16, 4, 2, 1), w.Panel.Cards.Single().Card);   // fell back to 2×1
         Assert.Equal("line", w.Panel.Cards.Single().Variant.Name);
         w.Close();
@@ -770,7 +783,7 @@ public sealed class LayoutEditingTests : IDisposable
         Assert.False(CellSizeItem(w, "Medium").IsChecked);
 
         // A reading added on Large cells takes its converted default size (2×2).
-        Click(Item(Item(Item(CanvasMenu(w, CellAt(w, 0, 0)), "Add card"), "Temperatures"), "CPU Tctl"));
+        Click(Item(Item(CanvasMenu(w, CellAt(w, 0, 0)), "Temperatures"), "CPU Tctl"));
         Assert.Equal((2, 2), (CardOf(w, "temp.tctl").Card.W, CardOf(w, "temp.tctl").Card.H));
 
         // Not saved until locked: a restart shows Medium.
@@ -1010,7 +1023,7 @@ public sealed class LayoutEditingTests : IDisposable
     {
         var w = Open();
         Assert.False(Item(CanvasMenu(w), "Undo").IsEnabled);
-        Click(Item(Item(Item(CanvasMenu(w, CellAt(w, 0, 0)), "Add card"), "Temperatures"), "CPU Tctl"));
+        Click(Item(Item(CanvasMenu(w, CellAt(w, 0, 0)), "Temperatures"), "CPU Tctl"));
         Click(Item(CanvasMenu(w, CardOf(w, "temp.tctl")), "Plain (no background)"));
         Click(CellSizeItem(w, "Large"));
         Assert.Equal(CellSize.Large, w.Panel.Geometry.Grid.Size);
@@ -1139,4 +1152,429 @@ public sealed class LayoutEditingTests : IDisposable
         Assert.False(w.ImportLayout(file));
         w.Close();
     });
+
+    [Fact]
+    public void Lines_are_added_moved_resized_and_removed() => TestUi.Run(() =>
+    {
+        var w = Open();
+        Assert.Contains("Add horizontal line", Headers(CanvasMenu(w, CellAt(w, 3, 1))));
+        Click(Item(CanvasMenu(w, CellAt(w, 3, 1)), "Add horizontal line"));
+        Assert.Equal([new GridLine(true, 2, 0, 18)], w.Panel.Grid.Lines);
+        Assert.Single(w.Panel.LineViews);
+        Assert.Equal(90, w.Panel.FreeCells.Count());                // no cell taken
+        var r = w.Panel.LineRect(w.Panel.Grid.Lines![0]);
+        var g = w.Panel.Geometry.Grid;
+        Assert.True(r.Top > g.Rect(0, 1, 1, 1).Bottom && r.Bottom < g.Rect(0, 2, 1, 1).Top, $"{r} is in the gap");
+
+        // drag it down one row, then its right end in to column 10, then its left end to column 3
+        var mid = new Point(r.X + r.Width / 2, r.Y);
+        w.Panel.BeginLineDrag(0, PanelView.LineDrag.Move, mid);
+        w.Panel.LineDragTo(new Point(mid.X, g.Rect(0, 3, 1, 1).Top - 3));
+        w.Panel.DropLine();
+        Assert.Equal(new GridLine(true, 3, 0, 18), w.Panel.Grid.Lines![0]);
+        w.Panel.BeginLineDrag(0, PanelView.LineDrag.End, new Point(r.Right, r.Y));
+        w.Panel.LineDragTo(new Point(g.Rect(9, 0, 1, 1).Right + 2, r.Y));
+        w.Panel.DropLine();
+        w.Panel.BeginLineDrag(0, PanelView.LineDrag.Start, new Point(r.X, r.Y));
+        w.Panel.LineDragTo(new Point(g.Rect(2, 0, 1, 1).Left + 2, r.Y));
+        w.Panel.DropLine();
+        Assert.Equal(new GridLine(true, 3, 2, 8), w.Panel.Grid.Lines![0]);
+
+        // its menu: Full length, Remove; undo works; saved on lock
+        var grip = w.Panel.LineGrips.First();
+        Assert.Equal(["Horizontal line", "Extend to next line or edge", "Full length", "Remove"], Headers(CanvasMenu(w, grip)).Take(4));
+        Click(Item(CanvasMenu(w, grip), "Full length"));
+        Assert.Equal(new GridLine(true, 3, 0, 18), w.Panel.Grid.Lines![0]);
+        Click(Item(CanvasMenu(w, CellAt(w, 5, 0)), "Add vertical line"));
+        LockItem(w).IsChecked = true;
+        Assert.Empty(w.Panel.LineGrips);                              // locked: drawn only
+        var after = Open();
+        Assert.Equal([new GridLine(true, 3, 0, 18), new GridLine(false, 6, 0, 5)], after.Panel.Grid.Lines);
+        LockItem(after).IsChecked = false;
+        Click(Item(CanvasMenu(after, after.Panel.LineGrips.First()), "Remove"));
+        Assert.Equal([new GridLine(false, 6, 0, 5)], after.Panel.Grid.Lines);
+        Assert.True(after.Undo());
+        Assert.Equal(2, after.Panel.Grid.Lines!.Count);
+        foreach (var x in new[] { w, after }) x.Close();
+    });
+
+    static string AllText(DependencyObject root)
+    {
+        var all = new List<string>();
+        void Walk(DependencyObject d)
+        {
+            if (d is TextBlock tb) all.Add(tb.Inlines.Count > 0 ? string.Concat(tb.Inlines.OfType<System.Windows.Documents.Run>().Select(r => r.Text)) : tb.Text);
+            if (d is RingGauge g) all.Add(g.UnitLabel);
+            for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(d); i++) Walk(System.Windows.Media.VisualTreeHelper.GetChild(d, i));
+        }
+        Walk(root);
+        return string.Join(" | ", all);
+    }
+
+    [Fact]
+    public void Every_label_of_a_card_can_be_renamed() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([new("overview.cpu", 0, 0, 6, 4), new("temp.tctl", 6, 0, 2, 2), new("overview.gpu1", 8, 0, 6, 4)])).Save(FilePath);
+        var w = Open();
+        int Index(string id) => w.Panel.Grid.Cards.ToList().FindIndex(c => c.Content == id);
+        var cpuLabels = w.LabelsOf(Index("overview.cpu"));
+        foreach (var l in new[] { "CPU · Ryzen 9 9950X3D", "CPU TEMP", "POWER", "RAM MB", "LOAD" }) Assert.Contains(l, cpuLabels);
+        Assert.True(Item(CanvasMenu(w, CardOf(w, "overview.cpu")), "Rename labels…").IsEnabled);
+
+        // rename a stat label, the gauge label and the title
+        EditGridFor(w, g => g.SetLabels(Index("overview.cpu"), new Dictionary<string, string> { ["CPU TEMP"] = "Package", ["LOAD"] = "BUSY", ["CPU · Ryzen 9 9950X3D"] = "Workstation", ["POWER"] = "POWER", ["RAM MB"] = " " }));
+        Refresh(w);
+        var cpu = CardOf(w, "overview.cpu");
+        Assert.Equal(new Dictionary<string, string> { ["CPU TEMP"] = "Package", ["LOAD"] = "BUSY", ["CPU · Ryzen 9 9950X3D"] = "Workstation" }, cpu.Card.Labels);   // unchanged and empty ones dropped
+        string text = AllText(cpu);
+        Assert.Contains("PACKAGE", text);                                                   // stat labels are shown in capitals
+        Assert.Contains("BUSY", text);
+        Assert.Contains("Workstation", text);
+        Assert.DoesNotContain("CPU TEMP", text);
+        Assert.Contains("RAM MB", text);
+        Assert.DoesNotContain("PACKAGE", AllText(CardOf(w, "temp.tctl")));                 // other cards keep theirs
+
+        // a reading's name, and a GPU card's full name (renamed under its short label)
+        var tctlName = w.LabelsOf(Index("temp.tctl")).Single();
+        EditGridFor(w, g => g.SetLabels(Index("temp.tctl"), new Dictionary<string, string> { [tctlName] = "Die" }));
+        Assert.Contains("GPU 1", w.LabelsOf(Index("overview.gpu1")));
+        EditGridFor(w, g => g.SetLabels(Index("overview.gpu1"), new Dictionary<string, string> { ["GPU 1"] = "Render GPU" }));
+        Refresh(w);
+        Assert.Contains("Die", AllText(CardOf(w, "temp.tctl")));
+        Assert.Contains("Render GPU", AllText(CardOf(w, "overview.gpu1")));
+
+        // saved on lock
+        LockItem(w).IsChecked = true;
+        var after = Open();
+        Assert.Equal("Package", CardOf(after, "overview.cpu").Card.Labels!["CPU TEMP"]);
+        Assert.Contains("Die", AllText(CardOf(after, "temp.tctl")));
+        foreach (var x in new[] { w, after }) x.Close();
+    });
+
+    [Fact]
+    public void A_text_card_shows_the_users_text() => TestUi.Run(() =>
+    {
+        var w = Open();
+        Click(Item(Item(CanvasMenu(w, CellAt(w, 0, 0)), "Overviews"), "Text"));
+        var card = CardOf(w, CardCatalog.TextCardId);
+        Assert.Equal((4, 1), (card.Card.W, card.Card.H));
+        Assert.Contains("Text", AllText(card));                                            // empty: a muted hint
+        Assert.Contains("Edit text…", Headers(CanvasMenu(w, card)));
+        EditGridFor(w, g => g.SetText(0, "  Gaming rig\nRoom 2 "));
+        Refresh(w);
+        card = CardOf(w, CardCatalog.TextCardId);
+        Assert.Equal("Gaming rig\nRoom 2", card.Card.Text);
+        Assert.Contains("Gaming rig\nRoom 2", AllText(card));
+        LockItem(w).IsChecked = true;
+        Assert.Contains("\"text\": \"Gaming rig\\nRoom 2\"", File.ReadAllText(FilePath));
+        var after = Open();
+        Assert.Equal("Gaming rig\nRoom 2", CardOf(after, CardCatalog.TextCardId).Card.Text);
+        foreach (var x in new[] { w, after }) x.Close();
+    });
+
+    static List<RingGauge> Gauges(DependencyObject root)
+    {
+        var all = new List<RingGauge>();
+        void Walk(DependencyObject d)
+        {
+            if (d is RingGauge g) all.Add(g);
+            for (int i = 0; i < System.Windows.Media.VisualTreeHelper.GetChildrenCount(d); i++) Walk(System.Windows.Media.VisualTreeHelper.GetChild(d, i));
+        }
+        Walk(root);
+        return all;
+    }
+
+    [Fact]
+    public void A_cards_gauges_can_be_rings_or_bars() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([new("overview.cpu", 0, 0, 6, 4), new("cpu.load", 6, 0, 4, 3), new("temp.tctl", 10, 0, 2, 2),
+            new("overview.gpu1", 12, 0, 6, 4)])).Save(FilePath);
+        var w = Open();
+        Assert.All(Gauges(CardOf(w, "overview.cpu")), g => Assert.Equal(GaugeShape.Ring, g.Shape));   // rings by default
+        Assert.NotEmpty(Gauges(CardOf(w, "cpu.load")));
+        Assert.Contains("Gauge style", Headers(CanvasMenu(w, CardOf(w, "cpu.load"))));
+        Assert.DoesNotContain("Gauge style", Headers(CanvasMenu(w, CardOf(w, "temp.tctl"))));   // no gauge: no choice
+        Assert.DoesNotContain("Gauge style", Headers(CanvasMenu(w, CardOf(w, "overview.cpu"))));   // its gauge has its own menu
+        var style = Item(CanvasMenu(w, Gauges(CardOf(w, "overview.cpu")).Single()), "Gauge style");   // Ring / Bar in the gauge's Gauge style submenu
+        Assert.True(Item(style, "Ring").IsChecked);
+
+        Click(Item(style, "Bar"));
+        Refresh(w);
+        Assert.Equal(GaugeShape.Bar, CardOf(w, "overview.cpu").Card.Gauge);
+        Assert.All(Gauges(CardOf(w, "overview.cpu")), g => Assert.Equal(GaugeShape.Bar, g.Shape));
+        Assert.All(Gauges(CardOf(w, "cpu.load")), g => Assert.Equal(GaugeShape.Ring, g.Shape));          // other cards keep theirs
+        Assert.True(Item(CanvasMenu(w, Gauges(CardOf(w, "overview.cpu")).Single()), "Bar").IsChecked);
+
+        Click(Item(Item(CanvasMenu(w, CardOf(w, "cpu.load")), "Gauge style"), "Bars on every card"));
+        Refresh(w);
+        foreach (var id in new[] { "overview.cpu", "cpu.load", "overview.gpu1" })
+            Assert.All(Gauges(CardOf(w, id)), g => Assert.Equal(GaugeShape.Bar, g.Shape));
+        Click(Item(CanvasMenu(w, Gauges(CardOf(w, "overview.gpu1")).Single()), "Ring"));
+        Refresh(w);
+        Assert.Equal(GaugeShape.Ring, CardOf(w, "overview.gpu1").Card.Gauge);
+
+        LockItem(w).IsChecked = true;
+        Assert.Contains("\"gauge\": \"Bar\"", File.ReadAllText(FilePath));
+        var after = Open();
+        Assert.All(Gauges(CardOf(after, "cpu.load")), g => Assert.Equal(GaugeShape.Bar, g.Shape));
+        Assert.All(Gauges(CardOf(after, "overview.gpu1")), g => Assert.Equal(GaugeShape.Ring, g.Shape));
+        foreach (var x in new[] { w, after }) x.Close();
+    });
+    [Fact]
+    public void Emptying_every_head_stat_turns_their_columns_into_free_cells() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([new("overview.cpu", 0, 0, 8, 5)])).Save(FilePath);
+        var w = Open();
+        var head = CardOf(w, "overview.cpu").Card.HeadSize!.Value;
+        Assert.False(CardOf(w, "overview.cpu").Card.InnerFree(head.W - 1, 0));                      // the stats' column: head
+        EditGridFor(w, g => g.SetHead(0, 0, HeadStats.Cleared).SetHead(0, 1, HeadStats.Cleared));
+        Assert.False(w.Panel.Grid.Cards[0].GaugeOnly);                                               // one stat left: the head stays
+        EditGridFor(w, g => g.SetHead(0, 2, HeadStats.Cleared));
+        var card = w.Panel.Grid.Cards[0];
+        Assert.True(card.GaugeOnly);
+        Assert.Equal((head.H, head.H), card.HeadSize);                                               // only the gauge: as wide as tall
+        Assert.True(card.InnerFree(head.H, 0));                                                      // its old column: free cells
+        Refresh(w);
+        var view = CardOf(w, "overview.cpu");
+        Assert.Contains(view.InnerCells, c => Math.Abs(c.X - w.Panel.Geometry.Grid.CellInCard(head.H, 0).X) < 0.5);   // aligned with the canvas cells
+        Assert.Single(Gauges(view));
+        Assert.Contains("Show head stats again", Headers(CanvasMenu(w, view)));
+        Assert.Contains("Show head stats again", Headers(CanvasMenu(w, Gauges(view).Single())));
+
+        // a reading placed there, then the stats back: the reading in their way goes
+        EditGridFor(w, g => g.AddInner(0, "temp.tctl", head.H, 0));
+        Assert.Single(w.Panel.Grid.Cards[0].Inner!);
+        Click(Item(CanvasMenu(w, CardOf(w, "overview.cpu")), "Show head stats again"));
+        Assert.False(w.Panel.Grid.Cards[0].GaugeOnly);
+        Assert.Null(w.Panel.Grid.Cards[0].Inner);
+        w.Close();
+    });
+    [Fact]
+    public void Memory_and_other_bar_readings_can_be_rings_or_bars() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([new("ram.used", 0, 0, 3, 3), new("gpu1.vram", 3, 0, 3, 3), new("temp.tctl", 6, 0, 2, 2)])).Save(FilePath);
+        var w = Open();
+        Assert.Empty(Gauges(CardOf(w, "ram.used")));                                                 // a tile with a bar by default
+        var style = Item(CanvasMenu(w, CardOf(w, "ram.used")), "Gauge style");
+        Assert.True(Item(style, "Bar").IsChecked);
+        Assert.DoesNotContain("Gauge style", Headers(CanvasMenu(w, CardOf(w, "temp.tctl"))));      // no range: no gauge
+
+        Click(Item(style, "Ring"));
+        Refresh(w);
+        var ring = Gauges(CardOf(w, "ram.used")).Single();
+        Assert.Equal((GaugeShape.Ring, "GB", 1024.0), (ring.Shape, ring.UnitLabel, ring.Divisor));  // memory in GB in the ring
+        Assert.Empty(Gauges(CardOf(w, "gpu1.vram")));                                                // other cards keep theirs
+        Assert.True(Item(Item(CanvasMenu(w, CardOf(w, "ram.used")), "Gauge style"), "Ring").IsChecked);
+
+        Click(Item(Item(CanvasMenu(w, CardOf(w, "ram.used")), "Gauge style"), "Bar"));
+        Refresh(w);
+        Assert.Empty(Gauges(CardOf(w, "ram.used")));                                                 // back to the tile and its bar
+        w.Close();
+    });
+
+    [Fact]
+    public void Temperatures_fit_2x2_and_3x1_on_extra_small_cells()
+    {
+        var xs = CellSize.ExtraSmall;
+        foreach (var id in CardCatalog.All.Where(c => c.Reading?.Group == "Temperatures").Select(c => c.Id))   // every one, long names too
+        {
+            Assert.True(CardGrid.SizeFits(id, 2, 2, xs), $"{id} 2×2");
+            Assert.True(CardGrid.SizeFits(id, 3, 1, xs), $"{id} 3×1");
+            Assert.False(CardGrid.SizeFits(id, 2, 1, xs), $"{id} 2×1 is too small");
+            Assert.Equal("strip", CardCatalog.Find(id)!.VariantFor(3, 1, xs).Name);
+            Assert.Equal("mini", CardCatalog.Find(id)!.VariantFor(2, 2, xs).Name);
+        }
+        // every other reading, the CPU and GPU overviews and the text card come as small too
+        foreach (var c in CardCatalog.All.Where(c => c.Kind is CardKind.Reading or CardKind.Cpu or CardKind.Gpu1 or CardKind.Gpu2 or CardKind.Text))
+        {
+            Assert.True(CardGrid.SizeFits(c.Id, 2, 2, xs), $"{c.Id} 2×2");
+            Assert.True(CardGrid.SizeFits(c.Id, 3, 1, xs), $"{c.Id} 3×1");
+            Assert.False(CardGrid.SizeFits(c.Id, 2, 1, xs), $"{c.Id} 2×1 is too small");
+        }
+        Assert.Equal("mini", CardCatalog.Find("overview.cpu")!.VariantFor(2, 2, xs).Name);
+        Assert.Equal("line", CardCatalog.Find("fan.cpu")!.VariantFor(2, 1, CellSize.Medium).Name);   // other cell sizes keep their cards
+
+        // a 3×1 card is valid on the grid and survives a conversion to another cell size and back
+        var grid = new CardGrid([new("temp.tctl", 0, 0, 3, 1), new("temp.vrm", 3, 0, 2, 2)], 30, 9, xs);
+        Assert.Equal(2, grid.Normalise(CardCatalog.IsKnown).Cards.Count);
+        var medium = grid.ConvertTo(CanvasGeometry.For(xs).Grid, CanvasGeometry.For(CellSize.Medium).Grid);
+        Assert.Equal(2, medium.Cards.Count);
+        Assert.All(medium.Cards, c => Assert.True(CardGrid.SizeFits(c.Content, c.W, c.H, CellSize.Medium)));
+    }
+
+    [Fact]
+    public void Sensor_cards_can_show_their_maximum() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([new("temp.cpu", 0, 0, 2, 2), new("temp.vrm", 2, 0, 2, 2), new("fan.aio", 4, 0, 2, 2),
+            new("overview.storage", 6, 0, 8, 4), new("ram.used", 14, 0, 2, 2)])).Save(FilePath);
+        var w = Open();
+        StatTile Tile(string id) => CardOf(w, id).Children.OfType<FrameworkElement>().SelectMany(Descendants).OfType<StatTile>().First();
+        Assert.Null(Tile("temp.cpu").Def!.ShownMax);                                            // the value only by default
+
+        // a rated maximum (Ryzen 9 9950X3D Tjmax 95 °C): shown at once
+        var show = Item(CanvasMenu(w, CardOf(w, "temp.cpu")), "Show maximum (/ 95 °C)");
+        Click(show);
+        Refresh(w);
+        Assert.Equal(95, Tile("temp.cpu").Def!.ShownMax);
+        Assert.Equal(" / 95°C", ReadingMaxes.Unit(Tile("temp.cpu").Def!, "°C"));
+        Assert.True(Item(CanvasMenu(w, CardOf(w, "temp.cpu")), "Show maximum (/ 95 °C)").IsChecked);
+
+        // its own maximum replaces the rated one
+        w.AskMaxForTest = (_, _) => (true, 90);
+        Click(Item(CanvasMenu(w, CardOf(w, "temp.cpu")), "Set maximum…"));
+        Refresh(w);
+        Assert.Equal(90, Tile("temp.cpu").Def!.ShownMax);
+
+        // no rated maximum (VRM): asked first; cancelling leaves it off
+        w.AskMaxForTest = (_, _) => (false, null);
+        Click(Item(CanvasMenu(w, CardOf(w, "temp.vrm")), "Show maximum…"));
+        Refresh(w);
+        Assert.False(CardOf(w, "temp.vrm").Card.ShowMax);
+        w.AskMaxForTest = (_, _) => (true, 110);
+        Click(Item(CanvasMenu(w, CardOf(w, "temp.vrm")), "Show maximum…"));
+        Refresh(w);
+        Assert.Equal((true, 110.0), (CardOf(w, "temp.vrm").Card.ShowMax, CardOf(w, "temp.vrm").Card.Max!.Value));
+        Assert.Equal(110, Tile("temp.vrm").Def!.ShownMax);
+
+        // a fan: its range; a group card: every reading with a maximum, no Set maximum; memory: its total instead
+        Assert.Contains("Show maximum (/ 4000 rpm)", Headers(CanvasMenu(w, CardOf(w, "fan.aio"))));
+        var storage = Headers(CanvasMenu(w, CardOf(w, "overview.storage")));
+        Assert.Contains("Show maximum (62 / 95°C)", storage);
+        Assert.DoesNotContain("Set maximum…", storage);
+        Assert.DoesNotContain(Headers(CanvasMenu(w, CardOf(w, "ram.used"))), h => h.StartsWith("Show maximum"));
+
+        LockItem(w).IsChecked = true;   // saved with the card
+        var saved = PanelSettings.Load(FilePath).Grid!.Cards;
+        Assert.Equal((true, 90.0), (saved[0].ShowMax, saved[0].Max!.Value));
+        w.Close();
+    });
+
+    [Fact]
+    public void A_card_filled_with_stats_shows_its_maximum_from_a_stats_menu() => TestUi.Run(() =>
+    {
+        // the user's "Local AI completed" layout: fans and RAM in the Drives card's stat slots, which cover the whole card
+        string[] head = ["drive1.used", "drive1.free", "drive1.temp", "drive1.read", "drive1.write", "ram.used", "drive2.used", "drive2.free",
+            "drive2.temp", "drive2.read", "drive2.write", "fan.aio", "fan.cpu", "temp.tctl", "temp.vrm", "net.down", "net.up", "sys.uptime",
+            "sys.clock", "gpu1.fan", "gpu2.fan"];
+        new PanelSettings(Grid: new CardGrid([new("overview.drives", 0, 1, 3, 7) { Head = [.. head] }], 30, 9, CellSize.ExtraSmall),
+            CellSize: CellSize.ExtraSmall.Key()).Save(FilePath);
+        var w = Open();
+        var slot = CardVisuals.HeadSlots(CardOf(w, "overview.drives")).ElementAt(12);   // fan.cpu
+        var show = Item(CanvasMenu(w, slot), "Show maximum on this card (62 / 95°C)");
+        Assert.False(show.IsChecked);
+        Assert.Contains("Show total memory on this card (11.6 / 64 GB)", Headers(CanvasMenu(w, slot)));
+        Click(show);
+        Refresh(w);
+        Assert.True(CardOf(w, "overview.drives").Card.ShowMax);
+        var defs = Descendants(CardOf(w, "overview.drives")).Select(d => d is StatTile t ? t.Def : d is BarItem b ? b.Def : null).OfType<SensorDef>().ToList();
+        Assert.Equal(2500, defs.Single(d => d.Id == "fan.cpu").ShownMax);
+        // and drawn: "/2500" in the fan's slot
+        var fan = Descendants(CardOf(w, "overview.drives")).OfType<FrameworkElement>().First(e => (e as StatTile)?.Def?.Id == "fan.cpu" || (e as BarItem)?.Def?.Id == "fan.cpu");
+        string drawn = string.Concat(Descendants(fan).OfType<TextBlock>().Where(t => t.Visibility == Visibility.Visible)
+            .Select(t => t.Text + string.Concat(t.Inlines.OfType<Run>().Select(r => r.Text))));
+        Assert.True(drawn.Replace(" ", "").Contains("/2500"), drawn);
+        Assert.True(Item(CanvasMenu(w, CardVisuals.HeadSlots(CardOf(w, "overview.drives")).ElementAt(12)), "Show maximum on this card (62 / 95°C)").IsChecked);
+        w.Close();
+    });
+
+    [Fact]
+    public void A_fans_maximum_shows_on_a_small_ring_card() => TestUi.Run(() =>
+    {
+        // the user's layout: fans on 4×2 Extra small cards; with a gauge style the maximum sits at its end, else after the value ("/2500")
+        var g = CanvasGeometry.For(CellSize.ExtraSmall).Grid;
+        foreach (var (id, max) in new[] { ("fan.cpu", "2500"), ("gpu1.fan", "3500"), ("gpu2.fan", "3500") })
+            foreach (var gauge in new GaugeShape?[] { GaugeShape.Ring, GaugeShape.Bar, null })
+            {
+                var card = new GridCard(id, 0, 0, 4, 2) { ShowMax = true, Gauge = gauge };
+                var view = new CardView(card, 0, g) { DataContext = new PcStatDisplay.ViewModels.MainViewModel() };
+                view.Measure(new Size(view.Width, view.Height));
+                view.Arrange(new Rect(0, 0, view.Width, view.Height));
+                view.UpdateLayout();
+                string text = string.Concat(Descendants(view).OfType<TextBlock>().Where(t => t.Visibility == Visibility.Visible)
+                    .Select(t => t.Text + string.Concat(t.Inlines.OfType<Run>().Select(r => r.Text))));
+                if (gauge == GaugeShape.Ring)   // at the ring's end, the value with no "/ 2500"
+                {
+                    var ring = Descendants(view).OfType<RingGauge>().First();
+                    Assert.Equal((max, double.Parse(max)), (ring.MaxLabel, ring.Maximum));
+                    Assert.DoesNotContain("/", text);
+                }
+                else if (gauge == GaugeShape.Bar)   // at the bar's right end: "3500", and the bar ends there
+                {
+                    Assert.DoesNotContain("/", text);
+                    Assert.Contains(max, text);
+                    Assert.Equal(double.Parse(max), Descendants(view).OfType<MeterBar>().First(b => b.Visibility == Visibility.Visible).Maximum);
+                }
+                else Assert.True(text.Replace(" ", "").Contains("/" + max), $"{id}: {text}");   // no gauge: after the value
+            }
+    });
+
+    [Fact]
+    public void A_temperature_name_too_long_for_a_small_card_is_hidden() => TestUi.Run(() =>
+    {
+        // "MP700 PRO" doesn't fit 3×1 or 2×2 Extra small cells: the temperature alone, the name in the tooltip; "Tctl" fits
+        var g = CanvasGeometry.For(CellSize.ExtraSmall).Grid;
+        IEnumerable<DependencyObject> Parts(string id, int w, int h)
+        {
+            var view = new CardView(new GridCard(id, 0, 0, w, h), 0, g) { DataContext = new PcStatDisplay.ViewModels.MainViewModel() };
+            view.Measure(new Size(view.Width, view.Height));
+            view.Arrange(new Rect(0, 0, view.Width, view.Height));
+            view.UpdateLayout();
+            return Descendants(view);
+        }
+        var strip = Parts("drive2.temp", 3, 1).OfType<BarItem>().Single();
+        Assert.Equal("MP700 PRO", strip.ToolTip);
+        Assert.DoesNotContain("MP700", string.Concat(Descendants(strip).OfType<TextBlock>().Select(t => t.Text)));
+        var mini = Parts("drive2.temp", 2, 2).OfType<StatTile>().Single();
+        Assert.Equal("MP700 PRO", mini.ToolTip);
+        Assert.All(Descendants(mini).OfType<TextBlock>().Where(t => t.Text == "MP700 PRO"), t => Assert.Equal(Visibility.Collapsed, t.Visibility));
+
+        Assert.Null(Parts("temp.tctl", 3, 1).OfType<BarItem>().Single().ToolTip);   // the name fits: shown
+        Assert.Null(Parts("temp.tctl", 2, 2).OfType<StatTile>().Single().ToolTip);
+    });
+
+    [Fact]
+    public void Pressing_a_stats_number_does_not_crash() => TestUi.Run(() =>
+    {
+        // a stat's number is a Run (not a Visual): pressing it once threw "'Run' is not a Visual or Visual3D"
+        new PanelSettings(Grid: new CardGrid([new("overview.cpu", 0, 0, 6, 4)])).Save(FilePath);
+        var w = Open();
+        LockItem(w).IsChecked = false;
+        Refresh(w);
+        var run = CardOf(w, "overview.cpu").Children.OfType<FrameworkElement>().SelectMany(Descendants).OfType<TextBlock>()
+            .SelectMany(t => t.Inlines).OfType<System.Windows.Documents.Run>().First();
+        var down = new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left) { RoutedEvent = System.Windows.Input.Mouse.MouseDownEvent };
+        run.RaiseEvent(down);
+        Assert.True(down.Handled);   // reached the card (it starts a drag), no exception
+        w.Close();
+    });
+
+    [Fact]
+    public void Memory_cards_can_show_the_total() => TestUi.Run(() =>
+    {
+        new PanelSettings(Grid: new CardGrid([new("ram.used", 0, 0, 3, 3), new("overview.gpu1", 3, 0, 6, 4), new("temp.tctl", 9, 0, 2, 2)])).Save(FilePath);
+        var w = Open();
+        StatTile Ram() => CardOf(w, "ram.used").Children.OfType<FrameworkElement>().SelectMany(Descendants).OfType<StatTile>().Single();
+        Assert.Equal(" MB", Ram().Def!.Unit);                                                             // used only by default
+        Assert.DoesNotContain("Show total memory (11.6 / 64 GB)", Headers(CanvasMenu(w, CardOf(w, "temp.tctl"))));   // no memory: no item
+        Assert.Contains("Show total memory (11.6 / 64 GB)", Headers(CanvasMenu(w, CardOf(w, "overview.gpu1"))));      // its VRAM head stat
+
+        var total = Item(CanvasMenu(w, CardOf(w, "ram.used")), "Show total memory (11.6 / 64 GB)");
+        Assert.False(total.IsChecked);
+        Click(total);
+        Refresh(w);
+        Assert.Equal((" / 64 GB", 1), (Ram().Def!.Unit, Ram().Def!.Decimals));                             // "11.6 / 64 GB"
+        Assert.True(Item(CanvasMenu(w, CardOf(w, "ram.used")), "Show total memory (11.6 / 64 GB)").IsChecked);
+
+        Click(Item(Item(CanvasMenu(w, CardOf(w, "ram.used")), "Gauge style"), "Ring"));                     // in the ring: "/64 GB"
+        Refresh(w);
+        Assert.Equal("/64 GB", Gauges(CardOf(w, "ram.used")).Single().UnitLabel);
+
+        Click(Item(CanvasMenu(w, CardOf(w, "overview.gpu1")), "Show total memory (11.6 / 64 GB)"));
+        Refresh(w);
+        Assert.Contains(CardOf(w, "overview.gpu1").Children.OfType<FrameworkElement>().SelectMany(Descendants).OfType<TextBlock>(), t => t.Text == "VRAM GB");
+        w.Close();
+    });
+
+    /// <summary>Applies an edit to the window's canvas the way its menus do (through the same undoable path).</summary>
+    static void EditGridFor(MainWindow w, Func<CardGrid, CardGrid> edit) => w.EditFromTest(edit);
 }

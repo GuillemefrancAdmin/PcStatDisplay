@@ -37,11 +37,19 @@ static class CardVisuals
     public static FrameworkElement Build(CardContent c, CardVariant v, double w, double h, Layout.GridCard card, GridGeometry g,
         int index = -1, bool locked = true) => (c.Kind, v.Name) switch
     {
+        (CardKind.Text, _) => TextCard(card.Text, w, h),
         (CardKind.Group, _) => Group(c, card, g),
         (CardKind.DriveOverview, _) => DriveOverview(card, w, h, index, locked),
         (CardKind.Reading, "gauge") => ReadingGauge(c.Reading!, w, h),
+        (CardKind.Reading, "strip") => Strip(c.Reading!, w, h),
+        (CardKind.Reading, "mini") => Mini(c.Reading!, w, h),
+        (CardKind.Reading, "line") when c.Reading!.Bar is not null && GaugeStyles.Chosen is { } shape => LineGauge(c.Reading!, w, h, shape),
         (CardKind.Reading, "line") => LineItem(c.Reading!, w, h),
+        // a reading with a bar (memory, loads, fans, drive use) drawn as a ring when its card chose rings
+        (CardKind.Reading, _) when c.Reading!.Bar is not null && GaugeStyles.Chosen == GaugeShape.Ring => ReadingGauge(c.Reading!, w, h),
         (CardKind.Reading, _) => Tile(c.Reading!, w, h),
+        (_, "strip") => Strip(SensorCatalog.Find(Ids(c.Kind).Load)!, w, h),
+        (_, "mini") => Mini(SensorCatalog.Find(Ids(c.Kind).Load)!, w, h),
         (_, "line") => LineItem(SensorCatalog.Find(Ids(c.Kind).Load)!, w, h),
         (_, "load") => Tile(SensorCatalog.Find(Ids(c.Kind).Load)!, w, h),
         (_, "load+temp") => Pair(SensorCatalog.Find(Ids(c.Kind).Load)!, SensorCatalog.Find(Ids(c.Kind).Temp)!, w, h),
@@ -88,7 +96,7 @@ static class CardVisuals
 
     public static StatTile NewTile(SensorDef def, double width)
     {
-        var tile = new StatTile { Def = def, Inset = 6, Width = width };
+        var tile = new StatTile { Def = CardLabels.Def(def), Inset = 6, Width = width };
         tile.SetBinding(StatTile.SnapshotProperty, new Binding("Snapshot"));
         if (def.TextPath is { } path) tile.SetBinding(StatTile.TextValueProperty, new Binding(path));
         return tile;
@@ -104,7 +112,7 @@ static class CardVisuals
     /// <summary>A reading on one line (as in the header bar), vertically centred.</summary>
     public static BarItem NewLine(SensorDef def, double width)
     {
-        var item = new BarItem { Def = def, Width = width, Height = CanvasGeometry.StripH };
+        var item = new BarItem { Def = CardLabels.Def(def), Width = width, Height = CanvasGeometry.StripH };
         item.SetBinding(BarItem.SnapshotProperty, new Binding("Snapshot"));
         if (def.TextPath is { } path) item.SetBinding(BarItem.TextValueProperty, new Binding(path));
         return item;
@@ -116,6 +124,28 @@ static class CardVisuals
         var tile = NewTile(def, width);
         tile.Compact = true;
         return tile;
+    }
+
+    /// <summary>A temperature's smallest card: name and value on one line, tight (3×1 Extra small cells).</summary>
+    static Canvas Strip(SensorDef def, double w, double h)
+    {
+        var canvas = new Canvas { Width = w, Height = h };
+        var item = NewLine(def, w);
+        item.Tight = true;
+        item.Height = BarItem.TightHeight;
+        Add(canvas, item, 0, (h - BarItem.TightHeight) / 2);
+        return canvas;
+    }
+
+    /// <summary>A temperature's small square card: name over value with a 3 px inset (2×2 Extra small cells).</summary>
+    static Canvas Mini(SensorDef def, double w, double h)
+    {
+        var canvas = new Canvas { Width = w, Height = h };
+        var tile = NewCompact(def, w);
+        tile.Inset = BarItem.TightInset;
+        tile.HideLongName = true;   // "MP700 PRO" doesn't fit 2 Extra small cells: the temperature alone
+        Add(canvas, tile, 0, (h - StatTile.CompactHeight) / 2);
+        return canvas;
     }
 
     static Canvas LineItem(SensorDef def, double w, double h)
@@ -174,14 +204,82 @@ static class CardVisuals
         var name = Text("Title", def.Name);
         name.Foreground = new SolidColorBrush(def.Accent);
         Add(canvas, name, 12, 4);
-        double g = Math.Min(w - 20, h - 40);
+        double g = Math.Max(20, Math.Min(w - 20, h - 40));
+        var ring = ReadingRing(def, g, 21);
+        if (ring.MaxLabel is not null)   // the maximum under the gauge's end: a smaller gauge makes room for it
+        {
+            g = RingGauge.FitWithMax(g, h - 40, ring.Shape);
+            (ring.Width, ring.Height, ring.ValueFontSize) = (g, RingGauge.HeightWithMax(g, ring.Shape), Math.Clamp(g * 0.32, 40, 72));
+        }
+        Add(canvas, ring, (w - g) / 2, 36);
+        return canvas;
+    }
+
+    /// <summary>
+    /// A reading's gauge: its own range and unit (memory in GB: a five-digit MB count doesn't fit in the ring). When its
+    /// card shows the maximum, the gauge ends at it and shows it at its end (<see cref="RingGauge.MaxLabel"/>).
+    /// </summary>
+    static RingGauge ReadingRing(SensorDef def, double g, double unitPt)
+    {
+        bool gb = MemoryTotals.IsMemory(def);
+        MemoryTotals.Apply(def);   // records the memory reading, for the card's Show total item
+        double? max = ReadingMaxes.Apply(def).ShownMax;   // records the reading, for the card's Show maximum item
         var gauge = new RingGauge
         {
-            Width = g, Height = g, Accent = def.Accent, UnitLabel = "%", UnitPt = 21,
-            ValueFontSize = Math.Clamp(g * 0.32, 40, 72),
+            Width = g, Height = g, Accent = def.Accent, UnitPt = unitPt, ValueFontSize = Math.Clamp(g * 0.32, 40, 72),
+            Maximum = max ?? def.Bar?.Max ?? 100, Divisor = gb ? 1024 : 1,
+            UnitLabel = !gb ? def.Unit.Trim() : MemoryTotals.On ? $"/{MemoryTotals.Total(def)} GB" : "GB",
+            MaxLabel = max is { } m ? Format.Number(Units.Shown(m, def.Unit).Value, 0) : null,
         };
         gauge.SetBinding(RingGauge.ValueProperty, new Binding("Snapshot") { Converter = new ReadingConverter(def.Value!) });
-        Add(canvas, gauge, (w - g) / 2, 36);
+        return gauge;
+    }
+
+    /// <summary>
+    /// A one-line reading with a range (memory, loads, fans, drive use) whose card chose a gauge style: the compact tile
+    /// (name over value), with Ring a ring beside it (no text: the value is in the tile), with Bar a bar under its value.
+    /// With the maximum, it sits at the gauge's end: under the ring's end, above the bar's right end.
+    /// </summary>
+    static Canvas LineGauge(SensorDef def, double w, double h, GaugeShape shape)
+    {
+        var canvas = new Canvas { Width = w, Height = h };
+        if (shape == GaugeShape.Bar)
+        {
+            double top = Math.Max(0, (h - StatTile.CompactHeight - 10) / 2);
+            var tile = NewCompact(def, w);
+            tile.MaxAtEnd = true;
+            Add(canvas, tile, 0, top);
+            var spec = def.Bar!;
+            var bar = new MeterBar
+            {
+                Width = Math.Max(0, w - 16), Height = 8, Accent = def.Accent, Limit1 = spec.L1, Limit2 = spec.L2, Limit3 = spec.L3,
+                Maximum = ReadingMaxes.Apply(def).ShownMax ?? spec.Max,   // ends at the maximum shown
+            };
+            bar.SetBinding(MeterBar.ValueProperty, new Binding("Snapshot") { Converter = new ReadingConverter(def.Value!) });
+            Add(canvas, bar, 8, Math.Min(h - 9, top + StatTile.CompactHeight));
+            return canvas;
+        }
+        double g = Math.Max(20, Math.Min(h - 4, w / 3));
+        var ring = ReadingRing(def, g, 18);
+        ring.ShowText = false;
+        double ringH = g, reserve = 0;
+        if (ring.MaxLabel is not null)   // the maximum under the ring's end: a smaller ring makes room for it
+        {
+            g = RingGauge.FitWithMax(g, h - 4, GaugeShape.Ring);
+            ringH = RingGauge.HeightWithMax(g, GaugeShape.Ring);
+            (ring.Width, ring.Height) = (g, ringH);
+            // a label wider than the ring's end reaches left, into the tile's value row: the value leaves it room
+            reserve = Math.Max(0, Math.Ceiling(Controls.Text.NumWidth(ring.MaxLabel, RingGauge.MaxLabelSize, false) - RingGauge.EndX(g) - 4 + 6));
+        }
+        double ringW = g;
+        // beside the ring, memory in GB ("64 GB"): a five-digit MB count doesn't fit in the narrower tile
+        var shown = MemoryTotals.IsMemory(def) && !MemoryTotals.On && def.Value is { } mb   // with the total: the tile shows "11.6 / 64 GB"
+            ? def with { Unit = " GB", Value = s => mb(s) / 1024, Decimals = 0 } : def;
+        var compact = NewCompact(shown, Math.Max(40, w - ringW - 4));
+        compact.MaxOnGauge = true;   // the ring shows the maximum
+        compact.ValueReserve = reserve;
+        Add(canvas, compact, 0, (h - StatTile.CompactHeight) / 2);
+        Add(canvas, ring, w - ringW - 4, (h - ringH) / 2);
         return canvas;
     }
 
@@ -191,7 +289,7 @@ static class CardVisuals
     {
         var gauge = new RingGauge
         {
-            Width = g, Height = g, Accent = Accent(kind), UnitLabel = "LOAD", UnitPt = unitPt,
+            Width = g, Height = g, Accent = Accent(kind), UnitLabel = CardLabels.L("LOAD"), UnitPt = unitPt,
             ValueFontSize = Math.Clamp(Math.Round(g * 0.32), 40, 72),
         };
         string prefix = Ids(kind).Prefix;
@@ -203,12 +301,19 @@ static class CardVisuals
         return gauge;
     }
 
+    /// <summary>The head's load gauge carries its own target (right-click: its ring / bar menu).</summary>
+    static RingGauge Tagged(RingGauge gauge, int index)
+    {
+        if (index >= 0) gauge.Tag = new CanvasTarget.Gauge(index);
+        return gauge;
+    }
+
     public static Color Accent(CardKind k) => k switch { CardKind.Gpu1 => Palette.Gpu1, CardKind.Gpu2 => Palette.Gpu2, _ => Palette.Cpu };
 
     /// <summary>Label (24 px) with its value (44 px, unit 24 px) under it; the value's glyphs start just below the label's.</summary>
-    static void Stat(Canvas canvas, string label, string path, string unit, double x, double y)
+    static void Stat(Canvas canvas, string label, string path, string unit, double x, double y, double width = double.PositiveInfinity)
     {
-        Add(canvas, Text("Lbl", label), x, y);
+        Add(canvas, Label(label, width), x, y);
         var value = Text("Val", null);
         value.FontSize = 44;
         var number = new Run();
@@ -221,11 +326,31 @@ static class CardVisuals
         Add(canvas, value, x, y + 18);
     }
 
+    /// <summary>
+    /// A stat label (24 px, capitals). Renamed by the user, it is shown in capitals, gets at most <paramref name="maxWidth"/>
+    /// (its area in the card) and ends with "…" beyond it; the original labels fit their design.
+    /// </summary>
+    static TextBlock Label(string text, double maxWidth)
+    {
+        var tb = Text("Lbl", text);
+        // stat labels are capitals ("CPU TEMP"), and the value sits right under their glyphs: a renamed one is shown in
+        // capitals too (no descenders reaching the value)
+        if (tb.Text != text) tb.Text = tb.Text.ToUpperInvariant();
+        if (tb.Text != text && double.IsFinite(maxWidth))
+        {
+            tb.MaxWidth = Math.Max(24, maxWidth);
+            tb.TextTrimming = TextTrimming.CharacterEllipsis;
+        }
+        return tb;
+    }
+
     /// <summary>RAM / VRAM row: label with the unit and a bar under it, the number right-aligned at 40 px.</summary>
     static void UsedRow(Canvas canvas, CardKind kind, double x, double y, double width)
     {
         bool cpu = kind == CardKind.Cpu;
-        Add(canvas, Text("Lbl", cpu ? "RAM MB" : "VRAM MB"), x, y);
+        var def = MemoryTotals.Apply(SensorCatalog.Find(cpu ? "ram.used" : kind == CardKind.Gpu1 ? "gpu1.vram" : "gpu2.vram")!);
+        bool total = MemoryTotals.On;
+        Add(canvas, Label(total ? (cpu ? "RAM GB" : "VRAM GB") : cpu ? "RAM MB" : "VRAM MB", 88), x, y);   // the value starts at x + 92
         var bar = new MeterBar
         {
             Width = 80, Height = 10, Accent = cpu ? Palette.Mem : Accent(kind),
@@ -238,48 +363,66 @@ static class CardVisuals
         var value = Text("Val", null);
         value.TextAlignment = TextAlignment.Right;
         value.Width = Math.Max(0, width - 92);
-        value.SetBinding(TextBlock.TextProperty, new Binding(cpu ? "Snapshot.MemoryUsedMb" : Ids(kind).Prefix + ".VramUsedMb") { Converter = Fmt });
+        if (total)   // "11.6/64": used and total in GB
+            value.SetBinding(TextBlock.TextProperty, new Binding("Snapshot")
+            {
+                Converter = new ReadingConverter(s => def.Value!(s)),
+                StringFormat = $"{{0:0.0}}/{MemoryTotals.Total(def)}", TargetNullValue = "—",
+            });
+        else
+            value.SetBinding(TextBlock.TextProperty, new Binding(cpu ? "Snapshot.MemoryUsedMb" : Ids(kind).Prefix + ".VramUsedMb") { Converter = Fmt });
         Add(canvas, value, x + 92, y - 4);
     }
 
     /// <summary>The gauge variant: gauge, then head stats 0 and 1 (CPU: temperature, power) or 0 and 2 (GPU).</summary>
     static Canvas OverviewGauge(CardKind kind, double w, double h, Layout.GridCard card, int index, bool locked)
     {
+        if (card.GaugeOnly) return GaugeOnlyHead(kind, w, h, index, 18);
         var canvas = new Canvas { Width = w, Height = h };
         double g = Math.Min(h - 2, w - 122);
-        Add(canvas, Gauge(kind, g, 18), 0, (h - g) / 2);
+        Add(canvas, Tagged(Gauge(kind, g, 18), index), 0, (h - g) / 2);
         double x = g + 10, top = (h - 144) / 2, zw = w - x + 4;
         string p = Ids(kind).Prefix;
         bool cpu = kind == CardKind.Cpu;
         HeadStat(canvas, card, 0, new Rect(x - 4, top - 2, zw, 72), index, locked,
-            () => Stat(canvas, cpu ? "CPU TEMP" : "GPU TEMP", cpu ? "Snapshot.CpuTemp" : p + ".Temp", "°C", x, top));
+            () => Stat(canvas, cpu ? "CPU TEMP" : "GPU TEMP", cpu ? "Snapshot.CpuTemp" : p + ".Temp", "°C", x, top, zw - 8));
         HeadStat(canvas, card, cpu ? 1 : 2, new Rect(x - 4, top + 70, zw, 72), index, locked,
-            () => Stat(canvas, "POWER", cpu ? "Snapshot.CpuPower" : p + ".Power", " W", x, top + 72));
+            () => Stat(canvas, "POWER", cpu ? "Snapshot.CpuPower" : p + ".Power", " W", x, top + 72, zw - 8));
+        return canvas;
+    }
+
+    /// <summary>A head whose stats were all emptied: only the gauge, centred in the head's (narrower) cells.</summary>
+    static Canvas GaugeOnlyHead(CardKind kind, double w, double h, int index, double unitPt)
+    {
+        var canvas = new Canvas { Width = w, Height = h };
+        double g = Math.Max(20, Math.Min(h - 2, w));
+        Add(canvas, Tagged(Gauge(kind, g, unitPt), index), (w - g) / 2, (h - g) / 2);
         return canvas;
     }
 
     /// <summary>The full head: gauge, then the head stats (see <see cref="HeadStats"/>) with the RAM / VRAM row last.</summary>
     static Canvas OverviewHead(CardKind kind, double w, double h, Layout.GridCard card, int index, bool locked)
     {
+        if (card.GaugeOnly) return GaugeOnlyHead(kind, w, h, index, 21);
         var canvas = new Canvas { Width = w, Height = h };
         double g = Math.Min(h - 2, w - 200);
-        Add(canvas, Gauge(kind, g, 21), 0, (h - g) / 2);
+        Add(canvas, Tagged(Gauge(kind, g, 21), index), 0, (h - g) / 2);
         double x = g + 10, col = w - x, top = (h - 190) / 2, zx = x - 4, zw = col + 4;
         var used = new Rect(zx, top + 140, zw, Math.Max(StatTile.CompactHeight, h - top - 140));
         string p = Ids(kind).Prefix;
         if (kind == CardKind.Cpu)
         {
-            HeadStat(canvas, card, 0, new Rect(zx, top - 2, zw, 72), index, locked, () => Stat(canvas, "CPU TEMP", "Snapshot.CpuTemp", "°C", x, top));
-            HeadStat(canvas, card, 1, new Rect(zx, top + 70, zw, 70), index, locked, () => Stat(canvas, "POWER", "Snapshot.CpuPower", " W", x, top + 72));
+            HeadStat(canvas, card, 0, new Rect(zx, top - 2, zw, 72), index, locked, () => Stat(canvas, "CPU TEMP", "Snapshot.CpuTemp", "°C", x, top, zw - 8));
+            HeadStat(canvas, card, 1, new Rect(zx, top + 70, zw, 70), index, locked, () => Stat(canvas, "POWER", "Snapshot.CpuPower", " W", x, top + 72, zw - 8));
             HeadStat(canvas, card, 2, used, index, locked, () => UsedRow(canvas, kind, x, top + 144, col));
         }
         else
         {
             double half = col / 2;
-            HeadStat(canvas, card, 0, new Rect(zx, top - 2, half, 72), index, locked, () => Stat(canvas, "GPU", p + ".Temp", "°C", x, top));
-            HeadStat(canvas, card, 1, new Rect(zx + half, top - 2, half + 4, 72), index, locked, () => Stat(canvas, "MEM", p + ".MemoryTemp", "°C", x + half, top));
-            HeadStat(canvas, card, 2, new Rect(zx, top + 70, half, 70), index, locked, () => Stat(canvas, "POWER", p + ".Power", " W", x, top + 72));
-            HeadStat(canvas, card, 3, new Rect(zx + half, top + 70, half + 4, 70), index, locked, () => Stat(canvas, "LIMIT", p + ".PowerLimit", "%", x + half, top + 72));
+            HeadStat(canvas, card, 0, new Rect(zx, top - 2, half, 72), index, locked, () => Stat(canvas, "GPU", p + ".Temp", "°C", x, top, half - 8));
+            HeadStat(canvas, card, 1, new Rect(zx + half, top - 2, half + 4, 72), index, locked, () => Stat(canvas, "MEM", p + ".MemoryTemp", "°C", x + half, top, half - 8));
+            HeadStat(canvas, card, 2, new Rect(zx, top + 70, half, 70), index, locked, () => Stat(canvas, "POWER", p + ".Power", " W", x, top + 72, half - 8));
+            HeadStat(canvas, card, 3, new Rect(zx + half, top + 70, half + 4, 70), index, locked, () => Stat(canvas, "LIMIT", p + ".PowerLimit", "%", x + half, top + 72, half - 8));
             HeadStat(canvas, card, 4, used, index, locked, () => UsedRow(canvas, kind, x, top + 144, col));
         }
         return canvas;
@@ -311,7 +454,7 @@ static class CardVisuals
             Width = zone.Width, Height = zone.Height, RadiusX = 6, RadiusY = 6, Fill = Brushes.Transparent,
             Tag = new CanvasTarget.HeadSlot(index, stat),
         };
-        if (!locked && !cleared)
+        if (!locked && !cleared && Display.ShowOutlines)
         {
             hit.Stroke = new SolidColorBrush(Palette.Muted) { Opacity = 0.45 };
             hit.StrokeThickness = 1;
@@ -364,11 +507,40 @@ static class CardVisuals
     {
         var tb = new TextBlock();
         tb.SetResourceReference(FrameworkElement.StyleProperty, style);
-        if (text is not null) tb.Text = text;
+        // labels and titles can be renamed per card (values and "+N" can't)
+        if (text is not null) tb.Text = style is "Lbl" or "Title" ? CardLabels.L(text) : text;
         return tb;
     }
 
     static Rectangle Line(double w, double h) => new() { Width = w, Height = h, Fill = new SolidColorBrush(Palette.CardEdge) };
+
+    /// <summary>A text card: the user's text centred, as large as fits (60 px down to 24 px), on several lines when it has line breaks; "Text" (muted) when empty.</summary>
+    static Canvas TextCard(string? text, double w, double h)
+    {
+        var canvas = new Canvas { Width = w, Height = h };
+        bool empty = string.IsNullOrWhiteSpace(text);
+        string shown = empty ? "Text" : text!.Trim();
+        var tb = new TextBlock
+        {
+            Text = shown, FontFamily = Controls.Text.Num, FontStretch = FontStretches.SemiCondensed, FontWeight = FontWeights.Bold,
+            TextAlignment = TextAlignment.Center, Width = Math.Max(1, w - 16), TextTrimming = TextTrimming.CharacterEllipsis,
+            TextWrapping = TextWrapping.NoWrap, Foreground = new SolidColorBrush(empty ? Palette.Muted : Palette.Text), Tag = "text",
+        };
+        // each typed line stays on one line: the largest size (60 px down to 24 px) where every line fits the width and
+        // all lines the height; lines still too long at 24 px end with "…"
+        var lines = shown.Split('\n');
+        var face = new Typeface(tb.FontFamily, FontStyles.Normal, FontWeights.Bold, FontStretches.SemiCondensed);
+        double LineWidth(string line, double s) => new FormattedText(line, System.Globalization.CultureInfo.CurrentCulture,
+            FlowDirection.LeftToRight, face, s, Brushes.White, 1.0).WidthIncludingTrailingWhitespace;
+        double size = 60;
+        while (size > 24 && (lines.Length * size * 1.25 > h - 6 || lines.Any(l => LineWidth(l, size) > tb.Width))) size -= 2;
+        tb.FontSize = size;
+        tb.LineHeight = size * 1.2;
+        tb.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        tb.MaxHeight = h - 4;
+        Add(canvas, tb, 8, Math.Max(2, (h - lines.Length * size * 1.2) / 2));
+        return canvas;
+    }
 
     public static void Add(Canvas canvas, UIElement e, double x, double y)
     {

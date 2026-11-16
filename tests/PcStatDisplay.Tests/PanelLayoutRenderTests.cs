@@ -66,6 +66,10 @@ public class PanelLayoutRenderTests
         foreach (var preset in LayoutPresets.All)   // every preset converted to the other cell sizes
             foreach (var size in new[] { CellSize.ExtraSmall, CellSize.Small, CellSize.Large, CellSize.ExtraLarge })
                 cases.Add($"max/preset-{preset.Id}~{size}");
+        foreach (var size in new[] { "2x1", "4x1", "4x2", "9x5" }) cases.Add($"max/text@{size}");   // an empty text card
+        cases.Add("max/textcard");                                                                // long text on two lines
+        cases.Add("max/renamed");                                                                 // long renamed labels
+        foreach (var values in new[] { "max", "missing" }) { cases.Add($"{values}/gauges-bar"); cases.Add($"{values}/gauges-bar-localai"); } cases.Add("max/gaugeonly"); foreach (var v in new[] { "max", "missing" }) { cases.Add($"{v}/memory-ring"); cases.Add($"{v}/memory-ring-localai"); } cases.Add("max/memory-bar-localai"); cases.Add("max/memory-total"); cases.Add("missing/memory-total"); cases.Add("max/memory-total-localai"); cases.Add("max/temps-small"); foreach (var v in new[] { "max", "missing" }) { cases.Add($"{v}/all-strips"); cases.Add($"{v}/all-minis"); } cases.Add("missing/temps-small"); cases.Add("max/maxes"); cases.Add("missing/maxes"); cases.Add("max/maxes-gauges"); cases.Add("missing/maxes-gauges"); cases.Add("missing/gaugeonly");   // gauges drawn as bars
         cases.Add("missing/overview.gpu1+slots@9x5");
         cases.Add("missing/overview.gpu1@6x4");
         cases.Add("missing/cpu.load@4x3");
@@ -136,6 +140,98 @@ public class PanelLayoutRenderTests
         if (kind == "bars-right") return (Sep(CardGrid.Default, Filled(new PanelBars(true, false, SideBar.Right), 20), BarLayout.AuthoredGrid(new PanelBars(true, false, SideBar.Right))), false);
         if (kind == "bars-footer") return (Sep(CardGrid.Default, Filled(new PanelBars(Footer: true), 40), BarLayout.AuthoredGrid(new PanelBars(Footer: true))), true);
         if (kind == "default") return (LayoutPresets.Default(CellSize.Medium), true);
+        if (kind == "textcard")
+            return (new CardGrid([new GridCard(CardCatalog.TextCardId, 0, 0, 6, 2) { Text = "Main workstation, upstairs office\nRTX 5060 Ti × 2" },
+                new GridCard(CardCatalog.TextCardId, 6, 0, 2, 1) { Text = "Very long single line that cannot fit" }]), false);
+        if (kind == "memory-ring")   // readings with a bar drawn as rings: memory (GB), VRAM, a fan, a load, at tile sizes
+            return (new CardGrid([new("ram.used", 0, 0, 2, 2), new("gpu1.vram", 2, 0, 3, 3), new("fan.aio", 5, 0, 2, 2), new("cpu.load", 7, 0, 2, 2),
+                new("ram.used", 9, 0, 6, 3), new("gpu2.vram", 15, 0, 3, 5)]).SetGaugeAll(GaugeShape.Ring), true);
+        if (kind == "memory-total")   // memory with its total: tiles, a line, rings, a bar, the GPU card's VRAM row
+            return (new CardGrid([new("ram.used", 0, 0, 3, 3), new("gpu1.vram", 3, 0, 3, 3) { Gauge = GaugeShape.Ring }, new("ram.used", 6, 0, 6, 2),
+                new("gpu2.vram", 6, 2, 6, 2) { Gauge = GaugeShape.Ring }, new("ram.used", 12, 0, 6, 2) { Gauge = GaugeShape.Bar }, new("overview.gpu1", 0, 3, 7, 5)]
+                ) is var t ? t with { Cards = t.Cards.Select(c => c with { ShowTotal = true }).ToList() } : t, true);
+        if (kind == "maxes")   // value / maximum: temperatures, power, a fan, a load, drive speed, a strip, a group, a header separator
+        {
+            var g = new CardGrid([new("temp.cpu", 0, 0, 2, 2), new("gpu1.power", 2, 0, 2, 2), new("fan.aio", 4, 0, 2, 2), new("cpu.load", 6, 0, 2, 2),
+                new("drive2.read", 8, 0, 3, 2), new("temp.tctl", 11, 0, 3, 1), new("temp.vrm", 11, 1, 3, 1) { Max = 110 },
+                new("overview.storage", 0, 2, 8, 3), new("gpu1.temp", 14, 0, 4, 2),
+                // fans on small cards with a gauge style, and a big ring
+                new("fan.cpu", 8, 2, 4, 2) { Gauge = GaugeShape.Ring }, new("gpu1.fan", 12, 2, 3, 2) { Gauge = GaugeShape.Bar },
+                new("gpu2.fan", 15, 2, 3, 3) { Gauge = GaugeShape.Ring }]);
+            g = g with { Cards = g.Cards.Select(c => c with { ShowMax = true }).ToList() };
+            return (Sep(g, PanelBars.StandardHeader), true);
+        }
+        if (kind == "maxes-gauges")   // the maximum at the gauge's end, on Extra small cells: small rings, bars, big rings, tiles with a bar
+        {
+            var g = new CardGrid([
+                new("fan.cpu", 0, 0, 4, 2) { Gauge = GaugeShape.Ring }, new("gpu1.fan", 4, 0, 4, 2) { Gauge = GaugeShape.Bar },
+                new("gpu2.fan", 8, 0, 4, 2), new("cpu.load", 12, 0, 4, 2) { Gauge = GaugeShape.Ring }, new("fan.aio", 16, 0, 5, 2) { Gauge = GaugeShape.Ring },
+                new("drive1.used", 21, 0, 4, 2) { Gauge = GaugeShape.Bar }, new("gpu1.load", 25, 0, 5, 2) { Gauge = GaugeShape.Bar },
+                new("fan.cpu", 0, 2, 5, 6) { Gauge = GaugeShape.Ring }, new("gpu1.fan", 5, 2, 5, 6) { Gauge = GaugeShape.Bar },
+                new("cpu.load", 10, 2, 4, 4) { Gauge = GaugeShape.Ring }, new("fan.chassis3", 14, 2, 4, 4) { Gauge = GaugeShape.Bar },
+                new("gpu2.load", 18, 2, 4, 3), new("fan.cpuopt", 22, 2, 4, 3) { Max = 3000 }], 30, 9, CellSize.ExtraSmall);
+            return (g with { Cards = g.Cards.Select(c => c with { ShowMax = true }).ToList() }, true);
+        }
+        if (kind is "all-strips" or "all-minis")   // every reading, the CPU and GPU overviews and a text card at 3×1 or 2×2 Extra small cells
+        {
+            string variant = kind == "all-strips" ? "strip" : "mini";
+            var contents = CardCatalog.All.Where(c => c.Kind is CardKind.Reading or CardKind.Cpu or CardKind.Gpu1 or CardKind.Gpu2 or CardKind.Text).ToList();
+            var cards = new List<GridCard>();
+            int col = 0, row = 0;
+            foreach (var t in contents)
+            {
+                var s = CardContent.MinCells(t.Variants.First(v => v.PxW > 0 && (variant == "strip" ? v.PxH < 40 : v.PxH >= 40)), CellSize.ExtraSmall);
+                if (col + s.W > 30) { col = 0; row += s.H; }
+                cards.Add(new GridCard(t.Id, col, row, s.W, s.H) { Text = t.Kind == CardKind.Text ? "Hello" : null });
+                col += s.W;
+            }
+            return (new CardGrid(cards, 30, 9, CellSize.ExtraSmall), true);
+        }
+        if (kind == "temps-small")   // every temperature at its smallest one-line and square sizes, on Extra small cells
+        {
+            var temps = CardCatalog.All.Where(c => c.Reading?.Group == "Temperatures").ToList();
+            var cards = new List<GridCard>();
+            int col = 0, row = 0;
+            foreach (var t in temps)   // the strips, row after row
+            {
+                var s = CardContent.MinCells(t.Variants.Single(v => v.Name == "strip"), CellSize.ExtraSmall);
+                if (col + s.W > 30) { col = 0; row++; }
+                cards.Add(new GridCard(t.Id, col, row, s.W, s.H));
+                col += s.W;
+            }
+            col = 0; row += 2;
+            foreach (var t in temps)   // then the minis
+            {
+                var s = CardContent.MinCells(t.Variants.Single(v => v.Name == "mini"), CellSize.ExtraSmall);
+                if (col + s.W > 30) { col = 0; row += 2; }
+                cards.Add(new GridCard(t.Id, col, row, s.W, s.H));
+                col += s.W;
+            }
+            return (new CardGrid(cards, 30, 9, CellSize.ExtraSmall), true);
+        }
+        if (kind == "memory-total-localai")   // the Local AI preset with totals: the RAM card, the GPU cards' VRAM readings
+        {
+            var p = LayoutPresets.All.Single(p => p.Id == "local-ai").On(CellSize.ExtraSmall);
+            return (p with { Cards = p.Cards.Select(c => c with { ShowTotal = true }).ToList() }, true);
+        }
+        if (kind == "memory-bar-localai")
+            return (LayoutPresets.All.Single(p => p.Id == "local-ai").On(CellSize.ExtraSmall).SetGaugeAll(GaugeShape.Bar), true);
+        if (kind == "memory-ring-localai")
+            return (LayoutPresets.All.Single(p => p.Id == "local-ai").On(CellSize.ExtraSmall).SetGaugeAll(GaugeShape.Ring), true);        if (kind == "gaugeonly")   // CPU and GPU cards with every head stat emptied: the gauge alone, readings beside it
+        {
+            var g = new CardGrid([new("overview.cpu", 0, 0, 8, 5), new("overview.gpu1", 8, 0, 6, 4) { Gauge = GaugeShape.Bar }]);
+            foreach (int s in new[] { 0, 1, 2 }) g = g.SetHead(0, s, HeadStats.Cleared);
+            foreach (int s in new[] { 0, 1, 2, 3, 4 }) g = g.SetHead(1, s, HeadStats.Cleared);
+            g = g.AddInner(0, "temp.tctl", 4, 0).AddInner(0, "cpu.power", 4, 2);
+            return (g, false);
+        }        if (kind == "gauges-bar")   // every kind of gauge drawn as a bar: overview head and gauge, percentage readings
+            return (new CardGrid([new("overview.cpu", 0, 0, 6, 4), new("overview.gpu1", 6, 0, 4, 3), new("cpu.load", 10, 0, 4, 3), new("drive1.used", 14, 0, 4, 3)])
+                .SetGaugeAll(GaugeShape.Bar), true);
+        if (kind == "gauges-bar-localai")
+            return (LayoutPresets.All.Single(p => p.Id == "local-ai").On(CellSize.ExtraSmall).SetGaugeAll(GaugeShape.Bar), true);        if (kind == "renamed")
+            return (new CardGrid([new GridCard("overview.cpu", 0, 0, 6, 4) { Labels = new Dictionary<string, string>
+                { ["CPU TEMP"] = "Package temperature", ["POWER"] = "Package power draw", ["LOAD"] = "UTILISATION" } },
+                new GridCard("temp.tctl", 6, 0, 2, 2) { Labels = new Dictionary<string, string> { [SensorCatalog.Find("temp.tctl")!.Name] = "Die temperature sensor" } }]), true);
         if (kind.StartsWith("plain"))   // the default layout with every card plain
         {
             var d = LayoutPresets.Default(CellSize.Medium);

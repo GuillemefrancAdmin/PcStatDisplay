@@ -21,4 +21,10 @@ static class Text
         Make(visual, text, family, size, bold, Brushes.White).WidthIncludingTrailingWhitespace;
 
     public static double Pt(double pt) => pt * 4 / 3;
+
+    /// <summary>Width of <paramref name="text"/> in the panel's number font (Bahnschrift SemiCondensed), at 1 px per dip.</summary>
+    public static double NumWidth(string text, double size, bool bold) =>
+        new FormattedText(text, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+            new Typeface(Num, FontStyles.Normal, bold ? FontWeights.Bold : FontWeights.Normal, FontStretches.SemiCondensed),
+            size, Brushes.White, null, TextFormattingMode.Display, 1.0).WidthIncludingTrailingWhitespace;
 }

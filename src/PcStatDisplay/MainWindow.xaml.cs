@@ -37,8 +37,12 @@ public partial class MainWindow : Window
     PanelFit _fit = PanelFit.Unscaled;   // the size and turn last applied
     string? _lastLayoutWarning;
     readonly MenuItem _lockItem = new() { Header = "Lock panel", IsCheckable = true, ToolTip = "Lock the panel and save the card layout" };
-    /// <summary>The single entry point for canvas changes: the right-clicked element's actions, lock, layouts, bars.</summary>
-    readonly MenuItem _canvasItem = new() { Header = "Canvas" };
+    /// <summary>Layout ▸: default, blank, presets, my layouts, fill, flip, cell size, margin (changes only while unlocked).</summary>
+    readonly MenuItem _layoutItem = new() { Header = "Layout" };
+    /// <summary>Display ▸: brightness and how values are shown (saved at once, also while locked).</summary>
+    readonly MenuItem _displayItem = new() { Header = "Display" };
+    /// <summary>Screen ▸: which monitor, identify, rotate, portrait turn.</summary>
+    readonly MenuItem _screenItem = new() { Header = "Screen" };
     readonly MenuItem _defaultLayoutItem = new() { Header = "Default layout" };
     readonly MenuItem _blankItem = new() { Header = "Blank canvas" };
     /// <summary>Canvas ▸ Layout presets: one ready-made layout per use (see <see cref="LayoutPresets"/>).</summary>
@@ -51,12 +55,12 @@ public partial class MainWindow : Window
     readonly MenuItem _fillSpaceItem = new() { Header = "Fill empty space with" };
     /// <summary>Canvas ▸ Flip layout ▸ Left ↔ right / Top ↔ bottom: the canvas mirrored.</summary>
     readonly MenuItem _flipItem = new() { Header = "Flip layout" };
-    /// <summary>What the last right-click hit (null: the background); decides the first section of Canvas.</summary>
-    CanvasTarget? _menuTarget;
     /// <summary>The card grid on screen, edited while unlocked; <see cref="PanelSettings.Grid"/> is the one saved at the last lock.</summary>
     CardGrid _editGrid;
     /// <summary>Canvas ▸ Cell size: Extra small / Small / Medium / Large / Extra large (the grid's cells and free-cell placeholders).</summary>
     readonly MenuItem _cellSizeItem = new() { Header = "Cell size" };
+    /// <summary>Canvas ▸ Margin: the space around the grid (a layout setting, saved on lock).</summary>
+    readonly MenuItem _marginItem = new() { Header = "Margin" };
     readonly MenuItem _monitorItem = new() { Header = "Move to monitor" };
     readonly MenuItem _rotateItem = new() { Header = "Rotate screen" };
     readonly MenuItem _turnLeftItem = new() { Header = "Turn panel left on portrait screens", IsCheckable = true };
@@ -66,6 +70,8 @@ public partial class MainWindow : Window
     readonly MenuItem _megabitsItem = new() { Header = "Network in Mbit/s", IsCheckable = true };
     /// <summary>Canvas ▸ Show peak markers: a display setting, saved at once and not tied to the lock.</summary>
     readonly MenuItem _peaksItem = new() { Header = "Show peak markers", IsCheckable = true };
+    /// <summary>Display ▸ Show edit outlines: the dashed outlines drawn while unlocked; saved at once.</summary>
+    readonly MenuItem _outlinesItem = new() { Header = "Show edit outlines", IsCheckable = true, ToolTip = "The dashed boxes around stats and free cells while the panel is unlocked" };
     /// <summary>Canvas ▸ 24-hour clock: a display setting, saved at once and not tied to the lock.</summary>
     readonly MenuItem _clock24Item = new() { Header = "24-hour clock", IsCheckable = true };
     /// <summary>Canvas ▸ Brightness ▸ 100 / 75 / 50 / 25 %: dims the whole panel; a display setting, saved at once.</summary>
@@ -80,10 +86,13 @@ public partial class MainWindow : Window
         _topmost = topmost;
         _settingsPath = settingsPath ?? PanelSettings.DefaultPath;
         _settings = PanelSettings.Load(_settingsPath);
+        CanvasGeometry.Margin = CanvasGeometry.ValidMargin(_settings.Margin);   // before the grid: its cells depend on it
         _editGrid = LoadGrid(_settings);
+        _gridMargin = CanvasGeometry.Margin;
         Units.Fahrenheit = _settings.Fahrenheit;
         Units.Megabits = _settings.NetMegabits;
         Display.ShowPeaks = !_settings.HidePeaks;
+        Display.ShowOutlines = !_settings.HideOutlines;
         Display.Clock24h = _settings.Clock24h;
         InitializeComponent();
         ApplyBrightness();
@@ -155,8 +164,16 @@ public partial class MainWindow : Window
         };
 
         ContextMenu = BuildMenu();
-        // Before the menu opens: remember which card, cell or placeholder is under the pointer.
-        ContextMenuOpening += (_, e) => _menuTarget = TargetOf(e.OriginalSource as DependencyObject);
+        // A right-click on a card, gauge, stat, reading, line or free cell (unlocked) opens only that element's options;
+        // on the background, or while locked, the panel menu.
+        ContextMenuOpening += (_, e) =>
+        {
+            if (TargetMenuFor(e.OriginalSource as DependencyObject) is not { } menu) return;
+            e.Handled = true;
+            menu.PlacementTarget = this;
+            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+            menu.IsOpen = true;
+        };
         _noticeTimer.Tick += (_, _) =>
         {
             _noticeTimer.Stop();
@@ -188,7 +205,7 @@ public partial class MainWindow : Window
             if (_settings.Locked == _lockItem.IsChecked) return;
             // Locking saves the card grid; unlocking leaves the saved one alone until the next lock.
             Update(_lockItem.IsChecked
-                ? _settings with { Locked = true, Grid = _editGrid, Bars = null, CellSize = _editGrid.CellSize.Key() }
+                ? _settings with { Locked = true, Grid = _editGrid, Bars = null, CellSize = _editGrid.CellSize.Key(), Margin = CanvasGeometry.Margin }
                 : _settings with { Locked = false });
             if (_lockItem.IsChecked)
                 Log.Info($"Panel locked; layout saved ({_editGrid.Cards.Count(c => !c.IsSeparator)} cards, {_editGrid.Cards.Count(c => c.IsSeparator)} separators, {_editGrid.CellSize.Label()} cells).");
@@ -235,6 +252,16 @@ public partial class MainWindow : Window
         };
         _peaksItem.Checked += onPeaks;
         _peaksItem.Unchecked += onPeaks;
+        RoutedEventHandler onOutlines = (_, _) =>
+        {
+            if (_settings.HideOutlines != _outlinesItem.IsChecked) return;
+            Update(_settings with { HideOutlines = !_outlinesItem.IsChecked });
+            Display.ShowOutlines = !_settings.HideOutlines;
+            Log.Info(Display.ShowOutlines ? "Edit outlines shown." : "Edit outlines hidden.");
+            ApplyCards();
+        };
+        _outlinesItem.Checked += onOutlines;
+        _outlinesItem.Unchecked += onOutlines;
         RoutedEventHandler onClock24 = (_, _) =>
         {
             if (_settings.Clock24h == _clock24Item.IsChecked) return;
@@ -316,13 +343,26 @@ public partial class MainWindow : Window
             item.Click += (_, _) => SetBrightness(level);
             _brightnessItem.Items.Add(item);
         }
+        foreach (var margin in CanvasGeometry.MarginChoices)
+        {
+            var item = new MenuItem { Header = CanvasGeometry.MarginLabel(margin), Tag = margin };
+            item.Click += (_, _) => SetMargin(margin);
+            _marginItem.Items.Add(item);
+        }
         foreach (var size in CellSizes.All)
         {
             var item = new MenuItem { Header = size.Label(), Tag = size };
             item.Click += (_, _) => SetCellSize(size);
             _cellSizeItem.Items.Add(item);
         }
-        foreach (var item in new Control[] { _canvasItem, _monitorItem, identify, _rotateItem, _turnLeftItem, new Separator(), reset, restartPanel, _restartServiceItem, new Separator(), close })
+        foreach (var item in new Control[] { _defaultLayoutItem, _blankItem, _presetsItem, _myLayoutsItem, new Separator(), _fillSpaceItem, _flipItem, new Separator(), _cellSizeItem, _marginItem })
+            _layoutItem.Items.Add(item);
+        foreach (var item in new Control[] { _brightnessItem, new Separator(), _fahrenheitItem, _megabitsItem, _clock24Item, _peaksItem, _outlinesItem })
+            _displayItem.Items.Add(item);
+        foreach (var item in new Control[] { _monitorItem, identify, _rotateItem, _turnLeftItem })
+            _screenItem.Items.Add(item);
+        // the panel menu: lock and undo first, then the three groups, then the app
+        foreach (var item in new Control[] { _lockItem, _undoItem, _redoItem, new Separator(), _layoutItem, _displayItem, _screenItem, new Separator(), restartPanel, _restartServiceItem, reset, close })
             menu.Items.Add(item);
         // Refresh on every open: the lock may have been loaded from disk, and monitors come and go.
         menu.Opened += (_, _) =>
@@ -351,12 +391,63 @@ public partial class MainWindow : Window
         return null;
     }
 
-    /// <summary>Opens the Canvas menu as a right-click on <paramref name="source"/> would (null: the background), for tests.</summary>
-    internal MenuItem CanvasMenuFor(DependencyObject? source)
+    /// <summary>The menu a right-click on <paramref name="source"/> opens (null: the background): the element's own menu, else the panel menu; for tests.</summary>
+    internal ItemsControl CanvasMenuFor(DependencyObject? source)
     {
-        _menuTarget = TargetOf(source);
+        if (TargetMenuFor(source) is { } menu) return menu;
         FillCanvasMenu();
-        return _canvasItem;
+        return ContextMenu;
+    }
+
+    /// <summary>The panel menu's item <paramref name="header"/>, at any depth (refreshed as when the menu opens); for tests.</summary>
+    internal MenuItem MenuItemNamed(string header)
+    {
+        FillCanvasMenu();
+        return FindItem(ContextMenu, header) ?? throw new InvalidOperationException($"No menu item {header}");
+    }
+
+    /// <summary>The item <paramref name="header"/> in <paramref name="menu"/> or its submenus (depth first); null if none.</summary>
+    internal static MenuItem? FindItem(ItemsControl menu, string header)
+    {
+        foreach (var item in menu.Items.OfType<MenuItem>())
+        {
+            if (item.Header as string == header) return item;
+            if (FindItem(item, header) is { } found) return found;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The menu of what <paramref name="source"/> is (a card, a gauge, a head stat, a placed reading or its placeholder,
+    /// a line, a free cell), while unlocked: a heading and only that element's options, then <b>Panel menu…</b>. Null for
+    /// the background or while locked (the panel menu opens).
+    /// </summary>
+    internal ContextMenu? TargetMenuFor(DependencyObject? source)
+    {
+        if (_settings.Locked || TargetOf(source) is not { } target) return null;
+        var menu = new ContextMenu();
+        if (!AddTargetItems(menu, target)) return null;
+        if (target is CanvasTarget.Cell) FlattenAddCard(menu);
+        menu.Items.Add(new Separator());
+        var panel = new MenuItem { Header = "Panel menu…", ToolTip = "Lock, undo, layouts, display and screen settings" };
+        panel.Click += (_, _) => Dispatcher.BeginInvoke(() =>
+        {
+            ContextMenu.PlacementTarget = this;
+            ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+            ContextMenu.IsOpen = true;
+        });
+        menu.Items.Add(panel);
+        return menu;
+    }
+
+    /// <summary>A free cell's menu shows the catalogue itself rather than a single "Add card" entry, then the lines.</summary>
+    static void FlattenAddCard(ItemsControl menu)
+    {
+        if (menu.Items.OfType<MenuItem>().FirstOrDefault(i => i.Header is "Add card") is not { } add) return;
+        int at = menu.Items.IndexOf(add);
+        menu.Items.Remove(add);
+        foreach (var item in add.Items.Cast<object>().ToList()) { add.Items.Remove(item); menu.Items.Insert(at++, item); }
+        menu.Items.Insert(at, new Separator());
     }
 
     /// <summary>
@@ -388,41 +479,28 @@ public partial class MainWindow : Window
         if (!empty) return null;
         var menu = new ContextMenu();
         if (!AddTargetItems(menu, target!)) return null;
-        // a free cell: show the catalogue itself rather than a single "Add card" entry, then the separators
-        if (target is CanvasTarget.Cell && menu.Items.OfType<MenuItem>().FirstOrDefault(i => i.Header is "Add card") is { } add)
-        {
-            int at = menu.Items.IndexOf(add);
-            menu.Items.Remove(add);
-            foreach (var item in add.Items.Cast<object>().ToList()) { add.Items.Remove(item); menu.Items.Insert(at++, item); }
-            menu.Items.Insert(at, new Separator());
-        }
+        if (target is CanvasTarget.Cell) FlattenAddCard(menu);
         return menu;
     }
 
-    /// <summary>
-    /// Rebuilds Canvas: the right-clicked element's actions (only while unlocked), then Lock panel, the layouts and the
-    /// cell size (disabled while locked).
-    /// </summary>
+    /// <summary>Refreshes the panel menu's states: lock, undo / redo, the layout items (disabled while locked), the display choices.</summary>
     void FillCanvasMenu()
     {
-        _canvasItem.Items.Clear();
-        if (!_settings.Locked && _menuTarget is { } target && AddTargetItems(_canvasItem, target)) _canvasItem.Items.Add(new Separator());
         _lockItem.IsChecked = _settings.Locked;
         bool editable = !_settings.Locked;
         _undoItem.IsEnabled = !_settings.Locked && _undo.Count > 0;
         _redoItem.IsEnabled = !_settings.Locked && _redo.Count > 0;
-        foreach (var item in new Control[] { _lockItem, _undoItem, _redoItem, new Separator(), _defaultLayoutItem, _blankItem, _presetsItem, _myLayoutsItem, _fillSpaceItem, _flipItem, new Separator(), _cellSizeItem, _fahrenheitItem, _megabitsItem, _peaksItem, _clock24Item, _brightnessItem })
-        {
-            _canvasItem.Items.Add(item);
-            if (item is MenuItem m && m != _lockItem && m != _undoItem && m != _redoItem && m != _fahrenheitItem && m != _megabitsItem && m != _peaksItem && m != _clock24Item && m != _brightnessItem && m != _myLayoutsItem) m.IsEnabled = editable;
+        foreach (var m in new[] { _defaultLayoutItem, _blankItem, _presetsItem, _fillSpaceItem, _flipItem, _cellSizeItem, _marginItem })
+            m.IsEnabled = editable;
         foreach (MenuItem level in _brightnessItem.Items) level.IsChecked = Math.Abs((int)level.Tag / 100.0 - _settings.BrightnessFraction) < 0.001;
-        }
         FillMyLayouts();
         _clock24Item.IsChecked = _settings.Clock24h;
         _fahrenheitItem.IsChecked = _settings.Fahrenheit;
         _megabitsItem.IsChecked = _settings.NetMegabits;
         _peaksItem.IsChecked = !_settings.HidePeaks;
+        _outlinesItem.IsChecked = !_settings.HideOutlines;
         foreach (MenuItem size in _cellSizeItem.Items) size.IsChecked = (CellSize)size.Tag == _editGrid.CellSize;
+        foreach (MenuItem margin in _marginItem.Items) margin.IsChecked = (int?)margin.Tag == CanvasGeometry.Margin;
     }
 
     static MenuItem Heading(string text) => new() { Header = text, IsEnabled = false, FontWeight = FontWeights.Bold };
@@ -575,9 +653,17 @@ public partial class MainWindow : Window
                 menu.Items.Add(full);
                 menu.Items.Add(removeLine);
                 return true;
+            case CanvasTarget.Gauge(var index) when index < _editGrid.Cards.Count:
+                menu.Items.Add(Heading($"{CardCatalog.Find(_editGrid.Cards[index].Content)?.Label ?? "Card"} load gauge"));
+                var gaugeStyle = new MenuItem { Header = "Gauge style" };   // Ring / Bar in a submenu, as on the other cards
+                AddGaugeStyleItems(gaugeStyle, index);
+                menu.Items.Add(gaugeStyle);
+                if (_editGrid.Cards[index].GaugeOnly) menu.Items.Add(RestoreHeadItem(index));
+                return true;
             case CanvasTarget.HeadSlot(var index, var stat) when index >= 0 && index < _editGrid.Cards.Count:
                 menu.Items.Add(Heading($"{CardCatalog.Find(_editGrid.Cards[index].Content)?.Label ?? "Card"} stat"));
                 AddHeadReadings(menu, _editGrid.Cards[index], stat, id => EditGrid(_editGrid.SetHead(index, stat, id)));
+                AddCardDisplayItems(menu, index);
                 return true;
             case CanvasTarget.InnerCell(var index, var col, var row) when index < _editGrid.Cards.Count && _editGrid.Cards[index].InnerFree(col, row):
                 menu.Items.Add(Heading("Placeholder"));
@@ -587,6 +673,7 @@ public partial class MainWindow : Window
             case CanvasTarget.InnerCard(var index, var item) when index < _editGrid.Cards.Count && item < (_editGrid.Cards[index].Inner?.Count ?? 0):
                 menu.Items.Add(Heading("Placeholder"));
                 AddReadings(menu, _editGrid.Cards[index].Inner![item].Content, id => EditGrid(_editGrid.SetInner(index, item, id)));
+                AddCardDisplayItems(menu, index);
                 return true;
             default:
                 return false;
@@ -602,9 +689,12 @@ public partial class MainWindow : Window
     {
         Log.Info("Panel reset from the menu: blank canvas, unlocked, automatic placement, no remembered orientations.");
         Update(PanelSettings.Default);
+        CanvasGeometry.Margin = null;
+        _gridMargin = null;
         Units.Fahrenheit = false;
         Units.Megabits = false;
         Display.ShowPeaks = true;
+        Display.ShowOutlines = true;
         Display.Clock24h = false;
         ApplyBrightness();
         _undo.Clear();
@@ -665,13 +755,27 @@ public partial class MainWindow : Window
         if (_settings.Locked) return;
         if (!ReferenceEquals(grid, _editGrid))   // an edit that didn't apply returns the same grid: nothing to undo
         {
-            _undo.Add(_editGrid);
+            _undo.Add((_editGrid, _gridMargin));
             if (_undo.Count > UndoSteps) _undo.RemoveAt(0);
             _redo.Clear();
         }
         var geometry = CanvasGeometry.For(grid.CellSize).Grid;
         _editGrid = grid.WithBounds(geometry, Log.Info).ConvertEmptySeparatorsToLines(geometry, Log.Info);
+        _gridMargin = CanvasGeometry.Margin;
         ApplyCards();
+    }
+
+    /// <summary>The margin <see cref="_editGrid"/> is laid out in (kept with each undo step).</summary>
+    int? _gridMargin;
+
+    /// <summary>Canvas ▸ Margin (unlocked): the grid fills the area inside the new margin; cards and lines move to the nearest cells (logged).</summary>
+    internal void SetMargin(int? margin)
+    {
+        if (_settings.Locked || margin == CanvasGeometry.Margin) return;
+        var from = CanvasGeometry.For(_editGrid.CellSize, CanvasGeometry.Margin).Grid;
+        CanvasGeometry.Margin = margin;
+        Log.Info($"Margin: {CanvasGeometry.MarginLabel(margin)}.");
+        EditGrid(_editGrid.ConvertTo(from, CanvasGeometry.For(_editGrid.CellSize, margin).Grid, Log.Info));
     }
 
     /// <summary>
@@ -729,7 +833,7 @@ public partial class MainWindow : Window
     }
 
     /// <summary>Canvas edits that can be undone (oldest first) and redone; cleared by Reset panel.</summary>
-    readonly List<CardGrid> _undo = [], _redo = [];
+    readonly List<(CardGrid Grid, int? Margin)> _undo = [], _redo = [];
     const int UndoSteps = 30;
 
     /// <summary>Puts back the canvas as it was before the last edit (unlocked); false if there is nothing to undo.</summary>
@@ -738,12 +842,13 @@ public partial class MainWindow : Window
     /// <summary>Applies again the last undone edit (unlocked); false if there is nothing to redo.</summary>
     internal bool Redo() => Step(_redo, _undo, "Redo");
 
-    bool Step(List<CardGrid> from, List<CardGrid> to, string name)
+    bool Step(List<(CardGrid Grid, int? Margin)> from, List<(CardGrid Grid, int? Margin)> to, string name)
     {
         if (_settings.Locked || from.Count == 0) return false;
-        to.Add(_editGrid);
-        var geometry = CanvasGeometry.For(from[^1].CellSize).Grid;
-        _editGrid = from[^1].WithBounds(geometry, Log.Info).ConvertEmptySeparatorsToLines(geometry, Log.Info);
+        to.Add((_editGrid, _gridMargin));
+        CanvasGeometry.Margin = _gridMargin = from[^1].Margin;
+        var geometry = CanvasGeometry.For(from[^1].Grid.CellSize).Grid;
+        _editGrid = from[^1].Grid.WithBounds(geometry, Log.Info).ConvertEmptySeparatorsToLines(geometry, Log.Info);
         from.RemoveAt(from.Count - 1);
         Log.Info($"{name} ({from.Count} more).");
         ApplyCards();
@@ -831,12 +936,13 @@ public partial class MainWindow : Window
             EditGrid(next);
         });
         var size = new MenuItem { Header = "Size" };
-        var (minW, minH) = card.Content == "overview.drives" ? _editGrid.MinSizeOf(card) : _editGrid.MinCard;
+        var (minW, minH) = card.IsSeparator ? _editGrid.MinCard : _editGrid.MinSizeOf(card);   // sizes no variant fits are left out below
         for (int h = minH; h <= _editGrid.Rows; h++)
         {
             var rows = new MenuItem { Header = h == 1 ? "1 row" : $"{h} rows", IsChecked = card.H == h };
             for (int w = minW; w <= _editGrid.Columns; w++)
             {
+                if (!card.IsSeparator && !CardGrid.SizeFits(card.Content, w, h, _editGrid.CellSize)) continue;
                 int cw = w, ch = h;
                 var item = new MenuItem
                 {
@@ -866,7 +972,276 @@ public partial class MainWindow : Window
         bool holds = card.IsSeparator || card.HasInnerArea || card.Inner is { Count: > 0 };   // separators and overview cards with a free area
         var items = card.IsSeparator ? new List<Control> { fill, clear, size, plain, duplicate, remove } : [show, size, plain, duplicate, remove];
         if (!card.IsSeparator && holds) items.Insert(1, clear);
+        if (!card.IsSeparator)
+        {
+            // the card's own words: its labels, and a text card's text
+            var rename = new MenuItem { Header = "Rename labels…", IsEnabled = LabelsOf(index).Count > 0 };
+            rename.Click += (_, _) => { if (AskLabels(LabelsOf(index), card.Labels) is { } labels) EditGrid(_editGrid.SetLabels(index, labels)); };
+            items.Insert(items.IndexOf(size), rename);
+            // a CPU / GPU card's load gauge has its own menu (right-click the gauge); other cards drawing a gauge (a
+            // percentage reading at gauge size) offer it here
+            bool overview = CardCatalog.Find(card.Content)?.Kind is CardKind.Cpu or CardKind.Gpu1 or CardKind.Gpu2;
+            if (overview && card.GaugeOnly) items.Insert(items.IndexOf(size), RestoreHeadItem(index));
+            if (!overview && CanChooseGauge(index))
+            {
+                var style = new MenuItem { Header = "Gauge style" };
+                AddGaugeStyleItems(style, index);
+                items.Insert(items.IndexOf(size), style);
+            }
+            if (card.Content == CardCatalog.TextCardId)
+            {
+                var text = new MenuItem { Header = "Edit text…" };
+                text.Click += (_, _) => { if (AskText(card.Text) is { } t) EditGrid(_editGrid.SetText(index, t)); };
+                items.Insert(items.IndexOf(rename), text);
+            }
+        }
+        if (ShowsMemory(index))   // RAM / VRAM drawn on the card (readings placed in it included): used only, or used and total
+        {
+            var total = new MenuItem { Header = "Show total memory (11.6 / 64 GB)", IsCheckable = true, IsChecked = card.ShowTotal };
+            total.Click += (_, _) => EditGrid(_editGrid.SetShowTotal(index, !card.ShowTotal));
+            items.Insert(items.IndexOf(size), total);
+        }
+        // value / maximum: every card drawing a number reading; a single reading card also sets its own maximum
+        var reading = CardCatalog.Find(card.Content) is { Kind: CardKind.Reading, Reading: { IsText: false } r } && !MemoryTotals.IsMemory(r) ? r : null;
+        if (reading is not null || ShowsMax(index))
+        {
+            double? max = card.Max ?? reading?.DefaultMax;
+            string unit = reading is null ? "" : Units.Shown(0, reading.Unit).Unit.Trim();
+            var showMax = new MenuItem
+            {
+                Header = reading is null ? "Show maximum (62 / 95°C)" : max is { } m ? $"Show maximum (/ {Format.Number(Units.Shown(m, reading.Unit).Value, 0)} {unit})" : "Show maximum…",
+                IsCheckable = true, IsChecked = card.ShowMax,
+            };
+            showMax.Click += (_, _) =>
+            {
+                if (!card.ShowMax && reading is not null && max is null)   // no rated maximum: ask for one first
+                {
+                    if (AskMax(reading, null) is not (true, { } typed)) { showMax.IsChecked = false; return; }
+                    EditGrid(_editGrid.SetMax(index, typed).SetShowMax(index, true));
+                }
+                else EditGrid(_editGrid.SetShowMax(index, !card.ShowMax));
+            };
+            items.Insert(items.IndexOf(size), showMax);
+            if (reading is not null)
+            {
+                var setMax = new MenuItem { Header = "Set maximum…", ToolTip = reading.Max is { } rated ? $"Rated: {Format.Number(Units.Shown(rated, reading.Unit).Value, 0)} {unit}" : "No rated maximum known" };
+                setMax.Click += (_, _) => { if (AskMax(reading, card.Max) is (true, var value)) EditGrid(_editGrid.SetMax(index, value)); };
+                items.Insert(items.IndexOf(size), setMax);
+            }
+        }
         foreach (var item in items) menu.Items.Add(item);
+    }
+
+    /// <summary>Applies <paramref name="edit"/> to the canvas as a menu item would (unlocked, undoable); for tests.</summary>
+    internal void EditFromTest(Func<CardGrid, CardGrid> edit) => EditGrid(edit(_editGrid));
+
+    /// <summary>The labels card <paramref name="index"/> draws at its size (titles, stat labels, reading names…), without renames.</summary>
+    internal IReadOnlyList<string> LabelsOf(int index)
+    {
+        if (index < 0 || index >= _editGrid.Cards.Count) return [];
+        var card = _editGrid.Cards[index];
+        var g = CanvasGeometry.For(_editGrid.CellSize).Grid;
+        return CardLabels.Collect(() => _ = new CardView(card with { Labels = null }, index, g));
+    }
+
+    /// <summary>Puts back the head stats of a CPU / GPU card whose stats were all emptied (its head is then only the gauge).</summary>
+    MenuItem RestoreHeadItem(int index)
+    {
+        var item = new MenuItem { Header = "Show head stats again", ToolTip = "Readings placed where the stats go are removed" };
+        item.Click += (_, _) => EditGrid(_editGrid.RestoreHead(index));
+        return item;
+    }
+
+    /// <summary>Ring / Bar for card <paramref name="index"/>'s gauges (readings placed in it follow it), then the same for every card.</summary>
+    void AddGaugeStyleItems(ItemsControl menu, int index)
+    {
+        // no choice stored: what the card draws by default (a ring for a gauge, a bar in a reading tile)
+        var card = _editGrid.Cards[index];
+        bool line = CardCatalog.Find(card.Content) is { Kind: CardKind.Reading } c && c.VariantFor(card.W, card.H, _editGrid.CellSize).Name == "line";
+        GaugeShape? shape = card.Gauge ?? (DrawsGauge(index) ? GaugeShape.Ring : line ? null : GaugeShape.Bar);   // a plain line: neither
+        foreach (var s in Enum.GetValues<GaugeShape>())
+        {
+            var item = new MenuItem { Header = s == GaugeShape.Ring ? "Ring" : "Bar", IsCheckable = true, IsChecked = s == shape };
+            item.Click += (_, _) => EditGrid(_editGrid.SetGauge(index, s));
+            menu.Items.Add(item);
+        }
+        menu.Items.Add(new Separator());
+        foreach (var s in Enum.GetValues<GaugeShape>())
+        {
+            var item = new MenuItem { Header = s == GaugeShape.Ring ? "Rings on every card" : "Bars on every card" };
+            item.Click += (_, _) => EditGrid(_editGrid.SetGaugeAll(s));
+            menu.Items.Add(item);
+        }
+    }
+
+    /// <summary>True if card <paramref name="index"/> draws a gauge with rings chosen (a gauge, or a reading tile with a bar: memory, loads, fans, drive use).</summary>
+    internal bool CanChooseGauge(int index)
+    {
+        if (index < 0 || index >= _editGrid.Cards.Count) return false;
+        var g = CanvasGeometry.For(_editGrid.CellSize).Grid;
+        return GaugeStyles.Draws(() => _ = new CardView(_editGrid.Cards[index] with { Gauge = GaugeShape.Ring }, index, g));
+    }
+
+    /// <summary>
+    /// A stat or placeholder's menu also carries its card's display choices (Show maximum, Show total memory): a card
+    /// filled with them, like the Drives card, has no free spot to right-click the card itself.
+    /// </summary>
+    void AddCardDisplayItems(ItemsControl menu, int index)
+    {
+        var card = _editGrid.Cards[index];
+        bool max = ShowsMax(index), memory = ShowsMemory(index);
+        if (!max && !memory) return;
+        menu.Items.Add(new Separator());
+        if (max)
+        {
+            var showMax = new MenuItem { Header = "Show maximum on this card (62 / 95°C)", IsCheckable = true, IsChecked = card.ShowMax };
+            showMax.Click += (_, _) => EditGrid(_editGrid.SetShowMax(index, !card.ShowMax));
+            menu.Items.Add(showMax);
+        }
+        if (memory)
+        {
+            var total = new MenuItem { Header = "Show total memory on this card (11.6 / 64 GB)", IsCheckable = true, IsChecked = card.ShowTotal };
+            total.Click += (_, _) => EditGrid(_editGrid.SetShowTotal(index, !card.ShowTotal));
+            menu.Items.Add(total);
+        }
+    }
+
+    /// <summary>True if card <paramref name="index"/> draws a number reading other than memory (its own, a head stat, or one placed in it).</summary>
+    internal bool ShowsMax(int index)
+    {
+        if (index < 0 || index >= _editGrid.Cards.Count) return false;
+        var g = CanvasGeometry.For(_editGrid.CellSize).Grid;
+        return ReadingMaxes.Shows(() => _ = new CardView(_editGrid.Cards[index], index, g));
+    }
+
+    /// <summary>Test hook for the Set maximum dialog: when set, it answers instead of the dialog.</summary>
+    internal Func<SensorDef, double?, (bool Ok, double? Value)>? AskMaxForTest { get; set; }
+
+    /// <summary>
+    /// The Set maximum dialog for <paramref name="def"/>, in its shown unit (°C or °F, KB/s or Mbit/s): (true, value),
+    /// (true, null) when emptied (back to the rated maximum), (false, _) when cancelled.
+    /// </summary>
+    (bool Ok, double? Value) AskMax(SensorDef def, double? current)
+    {
+        if (AskMaxForTest is { } test) return test(def, current);
+        string unit = Units.Shown(0, def.Unit).Unit.Trim();
+        // the shown unit ↔ the reading's own (temperatures in °F, network in Mbit/s)
+        double ToShown(double v) => Units.Shown(v, def.Unit).Value ?? v;
+        double FromShown(double v) => Units.Shown(1000, def.Unit).Value is { } k && k != 0 && !Units.IsTemperature(def.Unit) ? v * 1000 / k
+            : Units.IsTemperature(def.Unit) && Units.Fahrenheit ? (v - 32) * 5 / 9 : v;
+        var dialog = new Window
+        {
+            Title = $"Maximum for {def.Name}", SizeToContent = SizeToContent.Height, Width = 360,
+            ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false,
+        };
+        if (IsVisible) dialog.Owner = this;
+        var content = new StackPanel { Margin = new Thickness(16) };
+        string rated = def.DefaultMax is { } r ? $" (empty: rated {Format.Number(ToShown(r), 0)} {unit})" : "";
+        content.Children.Add(new TextBlock { Text = $"Maximum in {unit}{rated}:", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8) });
+        var box = new TextBox { Text = current is { } c ? Format.Number(ToShown(c), 0) : "", MaxLength = 12 };
+        content.Children.Add(box);
+        var error = new TextBlock { Foreground = Brushes.IndianRed, Margin = new Thickness(0, 6, 0, 0), Visibility = Visibility.Collapsed, Text = "Type a number above 0." };
+        content.Children.Add(error);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
+        var save = new Button { Content = "Save", IsDefault = true, MinWidth = 75, Margin = new Thickness(0, 0, 8, 0) };
+        var cancel = new Button { Content = "Cancel", IsCancel = true, MinWidth = 75 };
+        double? value = null;
+        save.Click += (_, _) =>
+        {
+            var text = box.Text.Trim().Replace(',', '.');
+            if (text.Length == 0) { value = null; dialog.DialogResult = true; return; }
+            if (double.TryParse(text, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var v) && v > 0)
+            { value = Math.Round(FromShown(v), 2); dialog.DialogResult = true; }
+            else error.Visibility = Visibility.Visible;
+        };
+        buttons.Children.Add(save);
+        buttons.Children.Add(cancel);
+        content.Children.Add(buttons);
+        dialog.Content = content;
+        dialog.ContentRendered += (_, _) => { box.Focus(); box.SelectAll(); };
+        return dialog.ShowDialog() == true ? (true, value) : (false, null);
+    }
+
+    /// <summary>True if card <paramref name="index"/> draws a RAM or VRAM reading at its size (its own, a head stat, or one placed in it).</summary>
+    internal bool ShowsMemory(int index)
+    {
+        if (index < 0 || index >= _editGrid.Cards.Count) return false;
+        var g = CanvasGeometry.For(_editGrid.CellSize).Grid;
+        return MemoryTotals.Shows(() => _ = new CardView(_editGrid.Cards[index], index, g));
+    }
+
+    /// <summary>True if card <paramref name="index"/> draws a gauge at its size (a load gauge, a percentage reading's gauge, or one placed in it).</summary>
+    internal bool DrawsGauge(int index)
+    {
+        if (index < 0 || index >= _editGrid.Cards.Count) return false;
+        var g = CanvasGeometry.For(_editGrid.CellSize).Grid;
+        return GaugeStyles.Draws(() => _ = new CardView(_editGrid.Cards[index], index, g));
+    }
+
+    /// <summary>The Rename labels dialog: each label with a box for its new text (prefilled with its current one); null when cancelled.</summary>
+    IReadOnlyDictionary<string, string>? AskLabels(IReadOnlyList<string> labels, IReadOnlyDictionary<string, string>? current)
+    {
+        var dialog = new Window
+        {
+            Title = "Rename labels", SizeToContent = SizeToContent.Height, Width = 420, MaxHeight = 640,
+            ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false,
+        };
+        if (IsVisible) dialog.Owner = this;
+        var content = new StackPanel { Margin = new Thickness(16) };
+        content.Children.Add(new TextBlock { Text = "New text for each label (empty: the original):", Margin = new Thickness(0, 0, 0, 8) });
+        var grid = new Grid();
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(150) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        var boxes = new List<(string Label, TextBox Box)>();
+        foreach (var label in labels)
+        {
+            grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            var name = new TextBlock { Text = label, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 3, 8, 3), TextTrimming = TextTrimming.CharacterEllipsis };
+            var box = new TextBox { Text = current is { } c && c.TryGetValue(label, out var shown) ? shown : label, MaxLength = 60, Margin = new Thickness(0, 3, 0, 3) };
+            Grid.SetRow(name, boxes.Count);
+            Grid.SetRow(box, boxes.Count);
+            Grid.SetColumn(box, 1);
+            grid.Children.Add(name);
+            grid.Children.Add(box);
+            boxes.Add((label, box));
+        }
+        content.Children.Add(new ScrollViewer { Content = grid, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 460 });
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
+        var reset = new Button { Content = "Originals", MinWidth = 75, Margin = new Thickness(0, 0, 8, 0), ToolTip = "Put every label back to its original text" };
+        var save = new Button { Content = "Save", IsDefault = true, MinWidth = 75, Margin = new Thickness(0, 0, 8, 0) };
+        var cancel = new Button { Content = "Cancel", IsCancel = true, MinWidth = 75 };
+        reset.Click += (_, _) => { foreach (var (label, box) in boxes) box.Text = label; };
+        save.Click += (_, _) => dialog.DialogResult = true;
+        foreach (var b in new[] { reset, save, cancel }) buttons.Children.Add(b);
+        content.Children.Add(buttons);
+        dialog.Content = content;
+        dialog.ContentRendered += (_, _) => { if (boxes.Count > 0) { boxes[0].Box.Focus(); boxes[0].Box.SelectAll(); } };
+        return dialog.ShowDialog() == true ? boxes.ToDictionary(b => b.Label, b => b.Box.Text) : null;
+    }
+
+    /// <summary>The Edit text dialog for a text card (several lines allowed); null when cancelled.</summary>
+    string? AskText(string? current)
+    {
+        var dialog = new Window
+        {
+            Title = "Edit text", SizeToContent = SizeToContent.Height, Width = 400,
+            ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false,
+        };
+        if (IsVisible) dialog.Owner = this;
+        var content = new StackPanel { Margin = new Thickness(16) };
+        content.Children.Add(new TextBlock { Text = "Text shown on the card (Enter for a new line):", Margin = new Thickness(0, 0, 0, 8) });
+        var box = new TextBox { Text = current ?? "", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 60, MaxLength = 200 };
+        content.Children.Add(box);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
+        var save = new Button { Content = "Save", IsDefault = false, MinWidth = 75, Margin = new Thickness(0, 0, 8, 0) };
+        var cancel = new Button { Content = "Cancel", IsCancel = true, MinWidth = 75 };
+        save.Click += (_, _) => dialog.DialogResult = true;
+        buttons.Children.Add(save);
+        buttons.Children.Add(cancel);
+        content.Children.Add(buttons);
+        dialog.Content = content;
+        dialog.ContentRendered += (_, _) => { box.Focus(); box.SelectAll(); };
+        return dialog.ShowDialog() == true ? box.Text.Replace("\r\n", "\n") : null;
     }
 
     void FillMonitorMenu()
@@ -887,11 +1262,69 @@ public partial class MainWindow : Window
         }
     }
 
+    /// <summary>
+    /// A command from <c>PcStatDisplay.exe --move-to &lt;target&gt;</c> (see <see cref="PanelCommands"/>): <c>move &lt;target&gt;</c>
+    /// assigns the panel to that monitor and moves it there, also while locked (it is an explicit request). Returns
+    /// "ok …" or "error …".
+    /// </summary>
+    internal string HandleCommand(string line)
+    {
+        var parts = line.Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 2 && parts[0].Equals("move", StringComparison.OrdinalIgnoreCase)) return MoveToTarget(parts[1]);
+        return $"error Unknown command \"{line}\".";
+    }
+
+    /// <summary>Moves the panel to the monitor <paramref name="target"/> names (see <see cref="PanelCommands.Resolve"/>); "ok …" or "error …".</summary>
+    internal string MoveToTarget(string target)
+    {
+        var monitors = MonitorPlacement.Monitors();
+        var monitor = PanelCommands.Resolve(target, monitors, out bool automatic, out string? error);
+        if (error is not null)
+        {
+            Log.Warn($"Move to \"{target}\": {error}");
+            return "error " + error;
+        }
+        MoveTo(automatic ? null : monitor);
+        string where = automatic ? "the automatic placement" : monitor!.Value.Device;
+        Log.Info($"Moved to {where} from the command line.");
+        return "ok Moved to " + where + ".";
+    }
+
+    // --- tray icon ---
+
+    /// <summary>Opens the panel's menu at the pointer, as a right-click on the panel's background would (from the tray icon).</summary>
+    internal void OpenMenuFromTray()
+    {
+        Activate();   // the menu then closes on a click elsewhere
+        ContextMenu.PlacementTarget = this;
+        ContextMenu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+        ContextMenu.IsOpen = true;
+    }
+
+    /// <summary>Brings the panel in front of other windows (from the tray icon), without changing its "keep on top" setting.</summary>
+    internal void BringToFront()
+    {
+        bool topmost = Topmost;
+        Topmost = true;
+        Activate();
+        Topmost = topmost;
+    }
+
+    /// <summary>The tray icon's tooltip: the panel and where it is.</summary>
+    internal string TrayText()
+    {
+        var monitors = MonitorPlacement.Monitors();
+        var on = Hwnd != 0 ? PanelMonitor() : null;
+        string where = on is { } m && MonitorPlacement.Numbered(monitors).FirstOrDefault(x => x.Monitor == m) is { Number: > 0 } n
+            ? $"monitor {MonitorPlacement.Label(n.Number, m)}" : "no monitor";
+        return $"PcStatDisplay panel, on {where}{(_settings.Locked ? ", locked" : "")}";
+    }
+
     /// <summary>Assigns the panel to a monitor (null: automatic) and moves it there. Only offered while unlocked.</summary>
     void MoveTo(MonitorPlacement.MonitorRect? monitor)
     {
         Update(_settings with { Monitor = monitor is { } m ? PanelLayout.ToSaved(m) : null, Position = null });
-        ApplyLayout();
+        if (Hwnd != 0) ApplyLayout();   // not shown yet: placed at start from the settings
     }
 
     /// <summary>The monitor showing most of the panel, or null if it is on none.</summary>
