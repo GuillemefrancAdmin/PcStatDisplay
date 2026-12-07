@@ -19,6 +19,9 @@ public static class Palette
     public static readonly Color Ai = Hex("#5B8CFF");
     public static readonly Color Mem = Hex("#B48CFF");
     public static readonly Color Net = Hex("#2ED3F0");
+    /// <summary>The two drives (990 PRO, MP700 PRO): each its own colour, apart from the network's cyan.</summary>
+    public static readonly Color Drive1 = Hex("#3DE0B0");
+    public static readonly Color Drive2 = Hex("#6FA8FF");
     public static readonly Color Warn1 = Hex("#FFD23F");
     public static readonly Color Warn2 = Hex("#FF9F1C");
     public static readonly Color Hot = Hex("#FF3B3B");

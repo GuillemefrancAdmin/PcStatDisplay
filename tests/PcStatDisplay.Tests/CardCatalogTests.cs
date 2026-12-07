@@ -74,4 +74,15 @@ public class CardCatalogTests
         }
         Assert.Equal(7, CardCatalog.Find("overview.fans")!.Items!.Count);
     }
+
+    [Fact]
+    public void The_zone_content_is_known_but_in_no_menu_group()
+    {
+        var zone = CardCatalog.Find(CardCatalog.ZoneId);
+        Assert.NotNull(zone);
+        Assert.Equal(CardKind.Zone, zone!.Kind);
+        Assert.Single(zone.Variants);
+        Assert.DoesNotContain(zone.Group, CardCatalog.Groups);
+        Assert.DoesNotContain(CardCatalog.Groups, g => CardCatalog.All.Any(c => c.Group == g && c.Kind == CardKind.Zone));
+    }
 }

@@ -46,11 +46,11 @@ Load gauges SHALL draw a 270° ring track (starting at 135°, going clockwise) w
 - **THEN** the ring fill is red `#FF3B3B`
 
 ### Requirement: Bar threshold colours
-Every bar SHALL fill in proportion to its value over a `#2A3140` track. It uses its accent colour below the first limit, then yellow `#FFD23F`, orange `#FF9F1C` and red `#FF3B3B` above the next limits. The limits are 80/90/95% for RAM and VRAM. Fan bars never change colour.
+Every bar SHALL fill in proportion to its value over a `#2A3140` track. It uses its accent colour below the first limit, then yellow `#FFD23F`, orange `#FF9F1C` and red `#FF3B3B` above the next limits. RAM and VRAM bars and gauges, and fan bars, never change colour: they keep their equipment's accent (RAM purple, a GPU's VRAM in that GPU's colour). Every reading of one piece of equipment SHALL use that equipment's accent on every card; the two drives each have their own accent, distinct from the network's.
 
-#### Scenario: Memory crosses a limit
+#### Scenario: Memory nearly full
 - **WHEN** memory usage reaches 91%
-- **THEN** the RAM bar is orange `#FF9F1C`
+- **THEN** the RAM bar and gauge stay purple `#B48CFF`
 
 #### Scenario: Fan at maximum
 - **WHEN** a chassis fan exceeds its bar maximum (2500 RPM)

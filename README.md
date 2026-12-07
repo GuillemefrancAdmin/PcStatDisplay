@@ -113,8 +113,10 @@ To change it:
    it). Dragging a free cell or the background moves the whole panel.
 5. **Layout** ▸ **Default layout** (a top separator and the cards in the screenshot), **Blank canvas** to start over, or
    **Layout presets** ▸ a ready-made layout for one use (hover an item for its description). Presets and the default
-   layout are made for Medium cells. On another cell size they are converted to it, and cards that no longer fit are
-   left out:
+   layout are made for Medium cells, unless the table says otherwise. On another cell size they are converted to it,
+   and cards that no longer fit are left out. On Extra small cells the default layout also shows Tctl, Board and VRM
+   beside the CPU card, and each drive's used, free, read and write beside GPU 1 and GPU 2. The other sizes have no
+   room for them.
 
    | Preset | For |
    |---|---|
@@ -129,6 +131,8 @@ To change it:
    | **Desk clock** | a big clock with date and uptime, CPU / GPU load and temperature, RAM (no separators) |
    | **Dashboard** | the three overview cards, the standard header, fans and drive temperatures in a footer |
    | **Local AI** | every cell used, made on Extra small cells: clock, date, uptime and network in a top strip; a drives card (both drives, board temperature, CPU and GPU loads, GPU temperatures and power limits, power); the CPU card with the loaded LM Studio model; both GPU cards with VRAM; GPU memory temperatures and RAM on the right; temperatures and fans in a bottom strip |
+   | **Full stats** | every reading but the per-core loads, every cell used, made on Extra small cells: the CPU card with Tctl, Board, VRM and its clock; both GPU gauges with memory temperature, clock, power limit, VRAM and the fans under them; clock, date, uptime, LM Studio, network, CCD temperatures and a column per drive on the right. The 16 core loads don't fit legibly beside the rest; add them from **Add card ▸ Load** |
+   | **Workstation** | made on Extra small cells from a user's own layout, every cell used, with lines between the columns: clock, date, uptime, LM Studio and network on top; both drives' read, write and temperature on the left; a column each for the CPU, GPU 1 and GPU 2 with load and memory rings (maximum and total shown) and their power, temperatures, clocks, fans and power limits under them; VRM, CCD temperatures and case fans at the bottom |
 
    **Layout ▸ Flip layout** ▸ Left ↔ right / Top ↔ bottom mirrors the whole canvas.
    **Layout ▸ Fill empty space with** ▸ a group (Fans, Temperatures…) adds a card for each of its readings not on the
@@ -138,6 +142,18 @@ To change it:
    when saving; it appears in the slot menu and can be changed when saving again. **Load** brings it back (unlocked)
    and **Clear** empties the slot. **Export current layout to file…** / **Import layout from file…** save a layout to a
    JSON file and read it back, to keep a copy or move it to another PC.
+   **Layout ▸ Create overview from zone** (unlocked) makes your own overview out of cards on the canvas. Drag across
+   the cards: the outline snaps to the cells and grows to take every card it touches whole (lines and separators are
+   left out). A red outline means the zone holds no card. Release, then name it ("Overview 1" is suggested; names
+   must be unique). It is saved at once, and its cards become one **zone overview card**; **Undo** brings back the
+   separate cards. Esc or a right click cancels the tool.
+   Your overviews are in the card catalogue's **My overviews** group (**Add card**, a click on a free cell, **Show**).
+   Picking one places a copy with its top-left at that cell, converted to the current cell size, if it fits there.
+   **Layout ▸ My overviews** ▸ an overview ▸ **Rename…** / **Delete** manage them at once, even while locked. Copies
+   already on the canvas are their own cards and don't change. **Reset panel** removes your overviews.
+   A **zone overview card** moves, duplicates and is removed as one card, and is as big as its cards (it has no resize
+   grips). A right-click anywhere on it shows its name, then **Rename…** (this card only), **Plain (no background)**,
+   **Duplicate**, **Ungroup** (its cards become separate cards at the same cells) and **Remove**.
    A preset replaces the whole layout (lines, cards, legacy readings placed in separators) at once; adjust it as you like, then
    lock to save it. Until you lock, restarting the panel brings back the last saved layout.
 6. **Display ▸ Temperatures in °F** shows every temperature in °F, **Network in Mbit/s** shows network speeds in
@@ -192,8 +208,9 @@ motherboard or GPU), use that list to adapt `sensors.json`; see [Mapping tiles](
 setup.exe isn't code-signed, so Windows SmartScreen warns on first run: click **More info**, then **Run anyway**.
 
 Running a newer setup.exe upgrades in place and keeps your `sensors.json` and the panel's saved layout. It also takes
-over an installation made by `install-service.ps1`. For a scripted install (no questions; add `/TASKS=topmost` for
-`--topmost`):
+over an installation made by `install-service.ps1`. Setup stops the service and closes every panel first and waits
+for them to exit - a hung service is killed after Windows' 60 second stop timeout - so no file is replaced while it
+is still locked. For a scripted install (no questions; add `/TASKS=topmost` for `--topmost`):
 
 ```powershell
 .\PcStatDisplay-Setup-1.0.0.exe /VERYSILENT /SUPPRESSMSGBOXES
@@ -290,10 +307,27 @@ values (`/asus-ec/...`) on the ProArt X870E-Creator. It also writes `sensors-dum
   `nvidia-smi --query-gpu=index,pci.sub_device_id --format=csv`: subsystem `…1043` is ASUS, `…1458` Gigabyte).
 - `network.adapter`: pin the NETWORK row to one adapter by its Windows name (e.g. `"Ethernet"`); `null` follows the
   busiest connected adapter.
+- `gpu.enabled`: `false` stops the service reading the GPU at all (the GPU tiles show `--`); it defaults to `true`.
+  The service also writes this switch itself after repeated crashes — see [If the service stops by itself](#if-the-service-stops-by-itself).
+- `storage.enabled`: `false` stops the service reading the drives at all (the drive tiles show `--`); it defaults to
+  `true`. Drive readings are refreshed on their own thread, so a drive that takes seconds to re-read never delays
+  the other tiles.
 - `/asus-ec/...` identifiers (CPU and VRM temperatures, CPU OPT fan) are read by the service itself from the ASUS
   embedded controller, and only on the ProArt X870E-Creator.
+- A tile can list several identifiers as an array. The tile then shows their average, skipping those with no value.
+  The per-core load tiles `cpu.core1.load` … `cpu.core16.load` each list their core's two threads (LHM names the
+  32 threads "CPU Core #1" … "#32", at `/amdcpu/0/load/2` … `/load/33`):
 
-Units are converted per sensor type: Data (GB) → MB, storage throughput (B/s) → MB/s, network → KB/s.
+  ```json
+  "cpu.core1.load": ["/amdcpu/0/load/2", "/amdcpu/0/load/3"],
+  ```
+- `cpu.clock` (average core clock), `gpu1.clock` / `gpu2.clock` (GPU core clock), `cpu.ccd1.temp` / `cpu.ccd2.temp`
+  (CCD die temperatures): the **Clocks** and **Temperatures** cards in Add card.
+
+Units are converted per sensor type: Data (GB) → MB, storage throughput (B/s) → MB/s, Clock (MHz) → GHz, network → KB/s.
+
+The service and the panel speak protocol version 2. Install both from the same setup.exe: a panel and service with
+different versions show a version notice instead of readings.
 
 ## Logs
 
@@ -301,6 +335,7 @@ Units are converted per sensor type: Data (GB) → MB, storage throughput (B/s) 
 | --- | --- |
 | Service | `%ProgramData%\PcStatDisplay\service.log` |
 | Panel | `%LocalAppData%\PcStatDisplay\panel.log` |
+| Service state (crash ledger) | `%ProgramData%\PcStatDisplay\service-state.json` |
 
 Each rotates at 1 MB to `*.log.1`.
 
@@ -321,7 +356,7 @@ to. Double-click the icon to bring the panel to the front, and hover it to see w
 
 | Item | Does |
 | --- | --- |
-| **Right-click menus** | While unlocked, a right-click on a **card**, its **load gauge**, a **head stat**, a **placed reading** or its placeholder, a **line** or a **free cell** shows only that element's options, then **Panel menu…**. On the background (or anything while locked) the **panel menu** opens: **Lock panel** (while checked the panel can't be moved or changed; checking it **saves the layout**), **Undo** / **Redo**, **Layout ▸** (Default layout, Blank canvas, Layout presets, My layouts, Fill empty space with, Flip layout, Cell size, Margin; greyed out while locked), **Display ▸** (Brightness, °F, Mbit/s, 24-hour clock, peak markers), **Screen ▸** (Move to monitor, Identify monitors, Rotate screen, portrait turn). See [Building your layout](#building-your-layout). |
+| **Right-click menus** | While unlocked, a right-click on a **card**, its **load gauge**, a **head stat**, a **placed reading** or its placeholder, a **line** or a **free cell** shows only that element's options, then **Panel menu…**. On the background (or anything while locked) the **panel menu** opens: **Lock panel** (while checked the panel can't be moved or changed; checking it **saves the layout**), **Undo** / **Redo**, **Layout ▸** (Default layout, Blank canvas, Layout presets, My layouts, Create overview from zone, My overviews, Fill empty space with, Flip layout, Cell size, Margin; greyed out while locked), **Display ▸** (Brightness, °F, Mbit/s, 24-hour clock, peak markers), **Screen ▸** (Move to monitor, Identify monitors, Rotate screen, portrait turn). See [Building your layout](#building-your-layout). |
 | **Move to monitor** | Puts the panel at the top-left corner of the chosen monitor, scaled to the largest size that fits it without distortion (e.g. 1920×600 on a 1920×1080 screen; the rest of the screen stays desktop), and remembers it. On a portrait monitor the panel is turned 90° to fit. **Automatic** goes back to the 1280×400 monitor, else a 400×1280 one (turned), or 1280×400 on the primary monitor if there is neither. Monitors are numbered left to right. |
 | **Identify monitors** | Shows a label on every monitor for 10 seconds with its number (the same as in **Move to monitor**), its model name (or `DISPLAYn` if Windows doesn't report one) and its resolution. The labels don't take focus or block clicks, and work while the position is locked. |
 | **Rotate screen** | **90° right** / **90° left** turns the Windows orientation of the monitor the panel is on (as in Settings → Display → Display orientation), clockwise or counter-clockwise. The panel remembers it for that monitor and puts it back at start if Windows lost it (e.g. after a driver update); the other item turns it back. Works while locked. If the panel says the driver doesn't support the orientation, that monitor can't be rotated from Windows. |
@@ -359,6 +394,59 @@ dotnet run --project src/PcStatDisplay.Service
 A panel started from the build output connects to it like it would to the service. While the service isn't installed,
 the panel accepts any local server on the pipe; once it is installed, the panel only accepts the service's own
 process.
+
+### If the service stops by itself
+
+The service keeps a ledger in `%ProgramData%\PcStatDisplay\service-state.json`: `running` (true while a run is in
+progress — a run that leaves `false` behind ended abruptly), `uncleanStreak` (how many runs in a row ended that way),
+`gpuDisabled` (whether the next run may read the GPU), and the `pid` and `startedAt` of the run that is going.
+
+Two abrupt runs in a row switch the GPU off, because on this PC the only thing that takes the process down without
+writing a word to the log is the NVIDIA driver call. It stays off until one run survives **10 minutes**, so a driver
+that fails at once isn't retried every few seconds. The GPU tiles show `--` while it is off, and `service.log` says
+why:
+
+```
+Skipping the GPU sensors after 2 service runs in a row that ended without a stop. The GPU tiles show "--"
+until the cause is fixed; set "gpu.enabled": true in sensors.json to retry it.
+```
+
+- Only one service process runs at a time. A second one exits straight away, logging
+  `Another sensor service process already holds the service lock file; this one (pid …) exits` — so a debug run, a
+  panel restart and a Windows restart action can no longer leave two processes publishing to the panel at once.
+- A forced kill (an upgrade that can't stop the service politely) counts as an abrupt run. If that switches the GPU
+  off, clear the ledger and start the service again from an elevated console:
+
+```powershell
+& "C:\Program Files\PcStatDisplay\Service\PcStatDisplay.Service.exe" --reset-crash-guard
+Restart-Service PcStatDisplaySensors
+```
+
+- Keep the GPU off permanently instead by setting `"gpu.enabled": false` in `sensors.json`. On an installed computer
+  that file is `C:\Program Files\PcStatDisplay\Service\sensors.json`: setup.exe keeps your copy on upgrade, so edit it
+  there and restart the service.
+- The crash itself isn't in `service.log` — the process dies before it can write. Look in the Windows **Application**
+  log next to the service's own events for `Application Error` (a faulting module such as a NVIDIA driver DLL) and
+  `.NET Runtime` entries naming `PcStatDisplay.Service.exe`; `scripts\svc-event-log.ps1` prints the service's events.
+- A service that **hangs** instead of crashing is harder to see: the process stays alive, so the service manager still
+  reports `Running` and the ledger never counts a run. The panel notices first — every tile falls back to `--` once no
+  snapshot has arrived for 3 s, while the panel log still says `Sensor service: Connected`. The poll loop has a watchdog
+  for this: `service.log` gets a line naming the stage it is stuck in, and after 90 s of no progress the process ends
+  itself (exit code 5) so the service manager restarts it and the ledger counts it like any other abrupt run.
+
+  ```
+  Sensor poll stuck: no snapshot for 21 s, last stage "update GPU 0".
+  ```
+
+  Drives are the exception: their S.M.A.R.T. table can take tens of seconds per drive to re-read, so they are refreshed
+  on their own thread and the poll loop never waits for them. A slow drive therefore shows up as drive tiles that update
+  late, not as a blank panel, and `service.log` names the cost once per drive:
+
+  ```
+  /nvme/1 takes 11.4 s to refresh; the drive tiles update that often.
+  ```
+
+  If even that is disruptive, set `"storage.enabled": false` in `sensors.json` to leave the drives out entirely.
 
 ## Retiring AIDA64
 

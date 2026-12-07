@@ -1,5 +1,6 @@
 using System.IO;
 using PcStatDisplay.Hosting;
+using PcStatDisplay.Layout;
 using PcStatDisplay.Services;
 using static PcStatDisplay.Hosting.MonitorPlacement;
 
@@ -127,6 +128,81 @@ public sealed class PanelSettingsTests : IDisposable
     {
         Assert.Equal(PanelSettings.Default, PanelSettings.Load(FilePath));
         Assert.DoesNotContain(Log.Recent.ToArray(), l => l.Contains(_dir));
+    }
+
+    static readonly GridCard Zone = new(CardCatalog.ZoneId, 4, 1, 4, 2,
+        Inner: [new("gpu1.load", 0, 0, 2, 2) { Gauge = GaugeShape.Bar, ShowMax = true }, new("gpu1.fan", 2, 0, 2, 1) { Plain = true }])
+        { Name = "GPU 1 cooling" };
+
+    static string Json(object? o) => System.Text.Json.JsonSerializer.Serialize(o);
+
+    [Fact]
+    public void Custom_overviews_round_trip_and_old_files_have_none()
+    {
+        var saved = new DateTime(2026, 12, 6, 21, 0, 0, DateTimeKind.Utc);
+        var settings = PanelSettings.Default.WithOverview(SavedOverview.From(Zone, CellSize.Medium, "GPU 1 cooling", saved))!;
+        settings.Save(FilePath);
+        var loaded = PanelSettings.Load(FilePath);
+        var o = Assert.Single(loaded.Overviews!);
+        Assert.Equal(("GPU 1 cooling", "medium", 4, 2, saved), (o.Name, o.CellSize, o.W, o.H, o.Saved));
+        Assert.Equal(Json(Zone.Inner), Json(o.Cards));
+        Assert.Equal(Json(Zone with { Col = 0, Row = 0 }), Json(o.ToCard()));
+
+        // a file without the field (every earlier version), and one written without overviews, load with none
+        new PanelSettings(Locked: true).Save(FilePath);
+        Assert.DoesNotContain("overviews", File.ReadAllText(FilePath));
+        Assert.Null(PanelSettings.Load(FilePath).Overviews);
+        Assert.Null(PanelSettings.Default.Overviews);   // Reset panel writes the defaults: no custom overview
+    }
+
+    [Fact]
+    public void Custom_overview_names_are_trimmed_unique_and_not_empty()
+    {
+        var now = DateTime.UtcNow;
+        var s = PanelSettings.Default;
+        Assert.Equal("Overview 1", s.NextOverviewName());
+        s = s.WithOverview(SavedOverview.From(Zone, CellSize.Medium, "  Overview 1 ", now))!;
+        Assert.Equal("Overview 1", s.Overviews![0].Name);
+        Assert.Equal("Overview 2", s.NextOverviewName());
+        Assert.Null(s.WithOverview(SavedOverview.From(Zone, CellSize.Medium, "overview 1", now)));   // case ignored
+        Assert.Null(s.WithOverview(SavedOverview.From(Zone, CellSize.Medium, "  ", now)));
+        Assert.NotNull(s.OverviewNameError(""));
+
+        s = s.WithOverview(SavedOverview.From(Zone, CellSize.Medium, "Overview 3", now))!;
+        Assert.Equal("Overview 2", s.NextOverviewName());                                          // the first free number
+        Assert.Null(s.RenameOverview("Overview 1", "Overview 3"));
+        Assert.Null(s.RenameOverview("Nope", "X"));
+        var renamed = s.RenameOverview("Overview 1", " Thermals strip ")!;
+        Assert.Equal(["Thermals strip", "Overview 3"], renamed.Overviews!.Select(o => o.Name));
+        Assert.NotNull(s.RenameOverview("Overview 1", "OVERVIEW 1"));                               // its own name, new case
+
+        var deleted = renamed.DeleteOverview("thermals strip");
+        Assert.Equal(["Overview 3"], deleted.Overviews!.Select(o => o.Name));
+        Assert.Null(deleted.DeleteOverview("Overview 3").Overviews);
+        Assert.Same(deleted, deleted.DeleteOverview("Nope"));
+    }
+
+    [Fact]
+    public void A_layout_with_zone_cards_round_trips_through_lock_my_layouts_and_export()
+    {
+        var grid = new CardGrid([new("overview.cpu", 0, 0, 4, 3), Zone, Zone with { Col = 9, Name = "Copy" }], 18, 5);
+        string expected = Json(grid.Normalise(CardCatalog.IsKnown).Cards);
+
+        // saved on lock
+        new PanelSettings(Locked: true, Grid: grid, CellSize: "medium").Save(FilePath);
+        var locked = PanelSettings.Load(FilePath).Grid! with { Columns = 18, Rows = 5 };
+        Assert.Equal(expected, Json(locked.Normalise(CardCatalog.IsKnown).Cards));
+
+        // My layouts
+        var layout = new SavedLayout(grid, "medium", DateTime.UtcNow, "Mine");
+        Assert.Equal(expected, Json(layout.ToGrid().Cards));
+
+        // export / import
+        Directory.CreateDirectory(_dir);
+        string file = Path.Combine(_dir, "layout.json");
+        Assert.True(layout.SaveTo(file));
+        Assert.Equal(expected, Json(SavedLayout.LoadFrom(file)!.ToGrid().Cards));
+        Assert.Contains("\"name\": \"Copy\"", File.ReadAllText(file));
     }
 
     [Fact]

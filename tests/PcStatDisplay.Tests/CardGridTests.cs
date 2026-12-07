@@ -445,4 +445,144 @@ public class HeadStatTests
         Assert.Equal(HeadStats.Cleared, clean.Cards[0].HeadAt(1));    // an emptied stat stays empty
         Assert.Contains(warnings, x => x.Contains("head stat 3"));
     }
+
+    // --- zone overview cards ---
+
+    /// <summary>A GPU 1 load tile (2×2) and a GPU 1 fan line (2×1) side by side, as a zone card at column 4, row 1.</summary>
+    static GridCard Zone(int col = 4, int row = 1, string name = "GPU 1 cooling") =>
+        new(CardCatalog.ZoneId, col, row, 4, 2, Inner: [new("gpu1.load", 0, 0, 2, 2), new("gpu1.fan", 2, 0, 2, 1)]) { Name = name };
+
+    static string Json(object o) => System.Text.Json.JsonSerializer.Serialize(o);
+
+    [Fact]
+    public void A_zone_card_fits_only_at_its_cards_extent()
+    {
+        var grid = new CardGrid([Zone()]);
+        Assert.True(grid.Fits(grid.Cards[0], 0));
+        Assert.Same(grid, grid.Resize(0, 6, 2));                    // no resizing
+        Assert.Same(grid, grid.Reframe(0, 4, 1, 4, 3));
+        Assert.False(grid.InBounds(Zone() with { W = 3 }));
+        Assert.False(grid.InBounds(Zone() with { Inner = null }));
+    }
+
+    [Fact]
+    public void Normalising_drops_bad_cards_in_a_zone_and_fits_it_to_the_rest()
+    {
+        var warnings = new List<string>();
+        var raw = Zone() with
+        {
+            W = 6, H = 3,
+            Inner =
+            [
+                new("gpu1.load", 0, 0, 2, 2), new("gpu1.fan", 2, 0, 2, 1),
+                new("fan.aio", 3, 0, 2, 1),          // overlaps the fan
+                new("temp.cpu", 4, 2, 4, 1),         // past the zone's right edge
+                new("nope", 0, 2, 2, 1),             // unknown
+                new(Separators.Horizontal, 2, 1, 2, 1),
+            ],
+        };
+        var n = new CardGrid([raw]).Normalise(CardCatalog.IsKnown, warnings.Add);
+        var zone = Assert.Single(n.Cards);
+        Assert.Equal(["gpu1.load", "gpu1.fan"], zone.Inner!.Select(c => c.Content));
+        Assert.Equal((4, 1, 4, 2), (zone.Col, zone.Row, zone.W, zone.H));   // fitted to what is left
+        Assert.Equal(4, warnings.Count(w => w.Contains("in \"zone\"")));
+    }
+
+    [Fact]
+    public void An_empty_zone_is_removed_and_logged()
+    {
+        var warnings = new List<string>();
+        var n = new CardGrid([Zone() with { Inner = [new("nope", 0, 0, 2, 1)] }]).Normalise(CardCatalog.IsKnown, warnings.Add);
+        Assert.Empty(n.Cards);
+        Assert.Contains(warnings, w => w.Contains("holds no card; removed"));
+    }
+
+    [Fact]
+    public void A_zone_grows_to_whole_cards()
+    {
+        var grid = new CardGrid([new("temp.tctl", 3, 0, 2, 2), new("temp.vrm", 1, 1, 2, 2), new("fan.aio", 10, 0, 2, 1),
+            new(Separators.Horizontal, 0, 4, 18, 1)]);
+        Assert.Equal((3, 0, 2, 2), grid.ZoneFor(3, 0, 1, 1));          // tctl partly covered: grown to take it
+        Assert.Equal((0, 0, 5, 3), grid.ZoneFor(0, 0, 4, 1));          // tctl, then vrm under the grown zone: grown twice
+        Assert.Null(grid.ZoneFor(0, 4, 3, 1));                         // only the separator
+        Assert.Null(grid.ZoneFor(13, 0, 3, 3));                        // free cells only
+        Assert.Equal([0, 1], grid.CardsIn((0, 0, 5, 3)));
+    }
+
+    [Fact]
+    public void Group_then_ungroup_gives_back_the_same_cards()
+    {
+        var tile = new GridCard("gpu1.load", 4, 1, 2, 2)
+        {
+            Labels = new Dictionary<string, string> { ["Load"] = "Busy" }, Gauge = GaugeShape.Ring, ShowMax = true, ShowTotal = true,
+            Max = 90, Plain = true,
+        };
+        var cpu = new GridCard("overview.cpu", 0, 0, 8, 5, Head: ["temp.tctl"], Inner: [new("temp.vrm", 6, 0, 2, 2)]);
+        var text = new GridCard(CardCatalog.TextCardId, 6, 1, 2, 1) { Text = "Hi" };
+        var grid = new CardGrid([new("fan.aio", 10, 0, 2, 1), tile, text]);
+
+        var zone = grid.ZoneFor(4, 1, 3, 1)!.Value;
+        var grouped = grid.Group(zone, "GPU 1");
+        Assert.Equal(2, grouped.Cards.Count);
+        var z = grouped.Cards[1];
+        Assert.Equal((CardCatalog.ZoneId, "GPU 1", 4, 1, 4, 2), (z.Content, z.Name, z.Col, z.Row, z.W, z.H));
+        Assert.Equal(Json(new[] { tile with { Col = 0, Row = 0 }, text with { Col = 2, Row = 0 } }), Json(z.Inner!));
+
+        var back = grouped.Ungroup(1);
+        Assert.Equal(Json(grid.Cards.OrderBy(c => c.Col)), Json(back.Cards.OrderBy(c => c.Col)));
+
+        // an overview card keeps its head stats and placed readings
+        var withCpu = new CardGrid([cpu]).Group((0, 0, 1, 1), "CPU");
+        Assert.Equal(Json(cpu), Json(withCpu.Cards[0].Inner![0]));
+        Assert.Same(grid, grid.Group((14, 0, 2, 2), "none"));         // no card
+    }
+
+    [Fact]
+    public void Group_refuses_a_zone_with_a_separator_across_it()
+    {
+        var grid = new CardGrid([new("temp.tctl", 0, 0, 2, 2), new(Separators.Vertical, 2, 0, 1, 5), new("temp.vrm", 3, 0, 2, 2)]);
+        Assert.Same(grid, grid.Group(grid.ZoneFor(0, 0, 5, 1)!.Value, "x"));
+    }
+
+    [Fact]
+    public void Rename_changes_only_a_zone_card()
+    {
+        var grid = new CardGrid([Zone(), new("fan.aio", 10, 0, 2, 1)]);
+        Assert.Equal("Thermals strip", grid.Rename(0, "  Thermals strip ").Cards[0].Name);
+        Assert.Same(grid, grid.Rename(0, " "));
+        Assert.Same(grid, grid.Rename(1, "x"));
+    }
+
+    [Fact]
+    public void Zone_cards_move_duplicate_go_plain_flip_and_are_removed_whole()
+    {
+        var grid = new CardGrid([Zone()]);
+        var moved = grid.Move(0, 7, 2);
+        Assert.Equal((7, 2), (moved.Cards[0].Col, moved.Cards[0].Row));
+        Assert.Equal(Json(grid.Cards[0].Inner!), Json(moved.Cards[0].Inner!));
+        Assert.Same(grid, grid.Move(0, 15, 0));                        // past the edge
+
+        var dup = grid.Duplicate(0);
+        Assert.Equal(2, dup.Cards.Count);
+        Assert.Equal(Json(dup.Cards[0].Inner!), Json(dup.Cards[1].Inner!));
+        Assert.Equal("GPU 1 cooling", dup.Cards[1].Name);
+
+        Assert.True(grid.SetPlain(0, true).Cards[0].Plain);
+        Assert.Empty(grid.Remove(0).Cards);
+
+        var flipped = grid.Flip(horizontal: true).Cards[0];
+        Assert.Equal((18 - 4 - 4, 1), (flipped.Col, flipped.Row));     // mirrored place
+        Assert.Equal(Json(grid.Cards[0].Inner!), Json(flipped.Inner!));  // arrangement kept
+
+        Assert.DoesNotContain(grid.FillWith([CardCatalog.ZoneId, "fan.aio"]).Cards.Skip(1), c => c.IsZone);
+    }
+
+    [Fact]
+    public void A_zone_card_is_never_shrunk_to_fit()
+    {
+        var warnings = new List<string>();
+        var bounded = new CardGrid([Zone(col: 14)]).WithBounds(17, 5, warnings.Add);
+        Assert.Empty(bounded.Cards);
+        Assert.Contains(warnings, w => w.Contains("no longer fits"));
+    }
 }

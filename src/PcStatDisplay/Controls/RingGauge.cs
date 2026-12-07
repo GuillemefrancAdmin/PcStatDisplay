@@ -33,6 +33,11 @@ public class RingGauge : FrameworkElement
     public double ValueFontSize { get => (double)GetValue(ValueFontSizeProperty); set => SetValue(ValueFontSizeProperty, value); }
     public double UnitPt { get => (double)GetValue(UnitPtProperty); set => SetValue(UnitPtProperty, value); }
 
+    public static readonly DependencyProperty WarnProperty = Register(nameof(Warn), typeof(bool), true);
+
+    /// <summary>True: the fill turns yellow then red near the maximum (loads). False: it keeps the accent (memory).</summary>
+    public bool Warn { get => (bool)GetValue(WarnProperty); set => SetValue(WarnProperty, value); }
+
     public static readonly DependencyProperty ShowTextProperty = Register(nameof(ShowText), typeof(bool), true);
 
     /// <summary>False: only the ring (or bar), no value or label in it (the value is shown beside it).</summary>
@@ -136,7 +141,7 @@ public class RingGauge : FrameworkElement
         double frac = Fraction(Value);
         if (frac > 0)
         {
-            var colour = Thresholds.GaugeFill(frac, Accent);
+            var colour = Warn ? Thresholds.GaugeFill(frac, Accent) : Accent;
             var arc = Arc(c, radius, StartAngle, Sweep * frac);
             // Soft glow: two wider, faint strokes of the fill colour under the fill.
             foreach (var (width, alpha) in new[] { (stroke * 2.0, (byte)28), (stroke * 1.45, (byte)56) })
@@ -202,7 +207,7 @@ public class RingGauge : FrameworkElement
         double frac = Fraction(Value);
         if (frac > 0)
         {
-            var colour = Thresholds.GaugeFill(frac, Accent);
+            var colour = Warn ? Thresholds.GaugeFill(frac, Accent) : Accent;
             var fill = new Rect(bar.X, bar.Y, Math.Max(bar.Width * frac, barH), barH);
             // soft glow around the fill, then the fill clipped to the track
             foreach (var (grow, alpha) in new[] { (barH * 0.5, (byte)28), (barH * 0.22, (byte)56) })

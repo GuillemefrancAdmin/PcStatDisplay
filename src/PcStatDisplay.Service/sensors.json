@@ -6,7 +6,29 @@
   "cpu.load": "/amdcpu/0/load/0",
   "cpu.temp": "/asus-ec/temperature/cpu",
   "cpu.tctl": "/amdcpu/0/temperature/2",
+  "cpu.ccd1.temp": "/amdcpu/0/temperature/3",
+  "cpu.ccd2.temp": "/amdcpu/0/temperature/4",
+  // Cores (Average) clock, in MHz from LHM, shown in GHz
+  "cpu.clock": "/amdcpu/0/clock/1",
   "cpu.power": "/amdcpu/0/power/0",
+  // Per-core load: LHM lists one load per thread ("CPU Core #1".."#32" = /load/2../load/33, a core's two threads next
+  // to each other); a tile listing several identifiers shows their average.
+  "cpu.core1.load": ["/amdcpu/0/load/2", "/amdcpu/0/load/3"],
+  "cpu.core2.load": ["/amdcpu/0/load/4", "/amdcpu/0/load/5"],
+  "cpu.core3.load": ["/amdcpu/0/load/6", "/amdcpu/0/load/7"],
+  "cpu.core4.load": ["/amdcpu/0/load/8", "/amdcpu/0/load/9"],
+  "cpu.core5.load": ["/amdcpu/0/load/10", "/amdcpu/0/load/11"],
+  "cpu.core6.load": ["/amdcpu/0/load/12", "/amdcpu/0/load/13"],
+  "cpu.core7.load": ["/amdcpu/0/load/14", "/amdcpu/0/load/15"],
+  "cpu.core8.load": ["/amdcpu/0/load/16", "/amdcpu/0/load/17"],
+  "cpu.core9.load": ["/amdcpu/0/load/18", "/amdcpu/0/load/19"],
+  "cpu.core10.load": ["/amdcpu/0/load/20", "/amdcpu/0/load/21"],
+  "cpu.core11.load": ["/amdcpu/0/load/22", "/amdcpu/0/load/23"],
+  "cpu.core12.load": ["/amdcpu/0/load/24", "/amdcpu/0/load/25"],
+  "cpu.core13.load": ["/amdcpu/0/load/26", "/amdcpu/0/load/27"],
+  "cpu.core14.load": ["/amdcpu/0/load/28", "/amdcpu/0/load/29"],
+  "cpu.core15.load": ["/amdcpu/0/load/30", "/amdcpu/0/load/31"],
+  "cpu.core16.load": ["/amdcpu/0/load/32", "/amdcpu/0/load/33"],
   // Nuvoton NCT6701D (needs the PawnIO driver). Matched against AIDA64: Fan #2 = CPU, #4 = Chassis 3, #6 = Chassis 5, #7 = AIO pump.
   "board.temp": "/lpc/nct6701d/0/temperature/2",
   "vrm.temp": "/asus-ec/temperature/vrm",
@@ -18,6 +40,10 @@
   "fan.chassis5": "/lpc/nct6701d/0/fan/5",
 
   // GPU 1 = Asus (PCI subsystem 0x1043, bus 01:00.0) = /gpu-nvidia/0
+  // Set "gpu.enabled" to false to stop the service reading the GPU at all (GPU tiles then show "--"); it defaults to
+  // true. The service also writes this switch itself to C:\ProgramData\PcStatDisplay\service-state.json after two
+  // crashes in a row - run `PcStatDisplay.Service.exe --reset-crash-guard` (elevated) to try the GPU again.
+  "gpu.enabled": true,
   "gpu1.load": "/gpu-nvidia/0/load/0",
   "gpu1.temp": "/gpu-nvidia/0/temperature/0",
   "gpu1.temp.memory": "/gpu-nvidia/0/temperature/3",
@@ -25,6 +51,7 @@
   "gpu1.power.limit": "/gpu-nvidia/0/load/4",
   "gpu1.vram.used": "/gpu-nvidia/0/smalldata/3",
   "gpu1.fan": "/gpu-nvidia/0/fan/1",
+  "gpu1.clock": "/gpu-nvidia/0/clock/0",
 
   // GPU 2 = Gigabyte (PCI subsystem 0x1458, bus 03:00.0) = /gpu-nvidia/1
   "gpu2.load": "/gpu-nvidia/1/load/0",
@@ -34,10 +61,15 @@
   "gpu2.power.limit": "/gpu-nvidia/1/load/4",
   "gpu2.vram.used": "/gpu-nvidia/1/smalldata/3",
   "gpu2.fan": "/gpu-nvidia/1/fan/1",
+  "gpu2.clock": "/gpu-nvidia/1/clock/0",
 
   "memory.used": "/ram/data/0",
 
   // storage1 = Samsung 990 PRO (C:) = /nvme/1, storage2 = Corsair MP700 PRO (D:) = /nvme/0 (Composite Temperature)
+  // Set "storage.enabled" to false to stop the service reading the drives at all (drive tiles then show "--"); it
+  // defaults to true. Drive readings are refreshed on their own thread, because re-reading a drive's S.M.A.R.T. table
+  // can take seconds; whatever the drives do, every other tile keeps updating every second.
+  "storage.enabled": true,
   "storage1.temp": "/nvme/1/temperature/0",
   "storage1.read": "/nvme/1/throughput/54",
   "storage1.write": "/nvme/1/throughput/55",

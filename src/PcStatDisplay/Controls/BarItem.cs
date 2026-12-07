@@ -118,6 +118,7 @@ public class BarItem : Canvas
         _line.TextTrimming = fits ? TextTrimming.None : TextTrimming.CharacterEllipsis;   // only long text (a model name)
         _line.Width = fits ? double.NaN : inner;
         _line.Foreground = new SolidColorBrush(def.Accent);
+        _name.Foreground = _line.Foreground;   // the name in the component's colour, as on its tiles and gauges
         // a hidden name: the temperature centred, the name in the tooltip
         bool hidden = Tight && form.Name.Length == 0;
         ToolTip = hidden ? def.Name : null;

@@ -218,9 +218,51 @@ public class CellSizeTests
         Assert.Equal(["sys.uptime", "net.down", "net.up", "sys.date", "sys.clock"], header.Inner!.Select(r => r.Content));
         Assert.All(grid.Cards.Skip(1), c => Assert.Equal("head", CardCatalog.Find(c.Content)!.VariantFor(c.W, c.H).Name));
         Assert.Contains(log, l => l.Contains("dropped"));
+        Assert.Contains(log, l => l.Contains("Default layout: no room on Medium cells for temp.tctl"));   // the extras
         // without bars nothing changes
         Assert.Equal(CardGrid.Default.Cards,
             BarLayout.ToSeparators(CardGrid.Default, PanelBars.None, BarLayout.AuthoredGrid(PanelBars.None), CellSize.Medium).Cards);
+    }
+
+    [Fact]
+    public void Default_layout_adds_its_extras_beside_the_overviews_on_extra_small_cells()
+    {
+        // the overviews come out wider than their head, with free cells too thin for a placed reading: each is cut to its
+        // head's width and its readings share the freed columns, top to bottom
+        var log = new List<string>();
+        var plain = BarLayout.ToSeparators(CardGrid.Default, PanelBars.StandardHeader, BarLayout.AuthoredGrid(PanelBars.StandardHeader), CellSize.ExtraSmall);
+        var grid = LayoutPresets.Default(CellSize.ExtraSmall, log.Add);
+        Assert.Equal(LayoutPresets.DefaultExtras, grid.Cards.Select(c => c.Content).Where(LayoutPresets.DefaultExtras.Contains));
+        Assert.DoesNotContain(log, l => l.StartsWith("Default layout"));
+        for (int i = 0; i < grid.Cards.Count; i++) Assert.True(grid.Fits(grid.Cards[i], i), $"{grid.Cards[i]} doesn't fit");
+        Assert.Equal(plain.FreeCells(), grid.FreeCells());   // no cell left over
+        foreach (var (overview, readings) in LayoutPresets.DefaultExtraGroups)
+        {
+            var before = plain.Cards.Single(c => c.Content == overview);
+            var after = grid.Cards.Single(c => c.Content == overview);
+            Assert.Equal((before.Col, before.Row, before.HeadSize!.Value.W, before.H), (after.Col, after.Row, after.W, after.H));
+            var placed = readings.Select(id => grid.Cards.Single(c => c.Content == id)).ToList();
+            Assert.All(placed, r => Assert.Equal((after.Col + after.W, before.W - after.W), (r.Col, r.W)));
+            Assert.Equal(after.Row, placed[0].Row);
+            Assert.Equal(after.H, placed.Sum(r => r.H));                     // the full height, in order
+        }
+        Assert.Contains(grid.Cards, c => c.Content == "fan.aio");            // the compact row is kept
+    }
+
+    [Theory]
+    [InlineData(CellSize.Small)]
+    [InlineData(CellSize.Medium)]
+    [InlineData(CellSize.Large)]
+    [InlineData(CellSize.ExtraLarge)]
+    public void Default_layout_leaves_its_extras_out_where_there_is_no_room(CellSize size)
+    {
+        var log = new List<string>();
+        var grid = LayoutPresets.Default(size, log.Add);
+        Assert.DoesNotContain(grid.Cards, c => LayoutPresets.DefaultExtras.Contains(c.Content));
+        Assert.Contains(log, l => l.StartsWith($"Default layout: no room on {size.Label()} cells for temp.tctl"));
+        // the overviews are not cut
+        var plain = BarLayout.ToSeparators(CardGrid.Default, PanelBars.StandardHeader, BarLayout.AuthoredGrid(PanelBars.StandardHeader), size);
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(plain.Cards), System.Text.Json.JsonSerializer.Serialize(grid.Cards));
     }
 
     [Fact]
@@ -437,5 +479,68 @@ public class CellSizeTests
         // a smaller grid moves lines inside it, or drops one with no gap left
         Assert.Equal(new GridLine(false, 9, 0, 3), grid.WithBounds(10, 3).Lines![1]);
         Assert.Single(grid.WithBounds(18, 1).Lines!);
+    }
+
+    // --- zone overview cards ---
+
+    static GridCard ZoneCard() => new(CardCatalog.ZoneId, 2, 0, 10, 4,
+        Inner: [new("overview.cpu", 0, 0, 8, 4, Inner: [new("temp.tctl", 6, 0, 2, 2)]), new("gpu1.fan", 8, 0, 2, 2), new("fan.aio", 8, 2, 2, 2)])
+        { Name = "Mine" };
+
+    static GridGeometry Surface(CellSize size) => CanvasGeometry.For(size, null).Grid;
+
+    [Theory]
+    [InlineData(CellSize.Large)]
+    [InlineData(CellSize.Small)]
+    public void A_zone_card_converts_with_its_cards_keeping_their_arrangement(CellSize size)
+    {
+        var grid = new CardGrid([ZoneCard()], 18, 5, CellSize.Medium);
+        var converted = grid.ConvertTo(Surface(CellSize.Medium), Surface(size));
+        var zone = Assert.Single(converted.Cards);
+        Assert.True(zone.IsZone);
+        Assert.Equal("Mine", zone.Name);
+        Assert.Equal(zone.ZoneExtent, (zone.W, zone.H));
+        Assert.True(converted.Fits(zone, 0));
+        var inner = zone.Inner!;
+        Assert.Equal(["overview.cpu", "gpu1.fan", "fan.aio"], inner.Select(c => c.Content));
+        // the CPU card on the left, the fans in a column right of it, one above the other
+        Assert.True(inner[1].Col >= inner[0].Col + inner[0].W && inner[2].Col == inner[1].Col && inner[2].Row > inner[1].Row);
+        // the CPU card's placed reading comes out as it does for the card alone on the canvas
+        var alone = new CardGrid([ZoneCard().Inner![0] with { Col = 2 }], 18, 5).ConvertTo(Surface(CellSize.Medium), Surface(size)).Cards[0];
+        Assert.Equal(System.Text.Json.JsonSerializer.Serialize(alone with { Col = 0, Row = 0 }),
+            System.Text.Json.JsonSerializer.Serialize(inner[0]));
+        if (size == CellSize.Large) Assert.Equal("temp.tctl", Assert.Single(inner[0].Inner!).Content);
+        Assert.All(inner, c => Assert.Equal(size, c.CellSize));
+    }
+
+    [Fact]
+    public void A_zone_whose_cards_all_drop_is_removed_and_logged()
+    {
+        var log = new List<string>();
+        // the drive overview is 3×7 cells whatever the cell size: it can't come out on Medium cells (5 rows)
+        var zone = new GridCard(CardCatalog.ZoneId, 0, 1, 3, 7, Inner: [new("overview.drives", 0, 0, 3, 7)]) { Name = "Drives" };
+        var converted = new CardGrid([zone], 30, 9, CellSize.ExtraSmall).ConvertTo(Surface(CellSize.ExtraSmall), Surface(CellSize.Medium), log.Add);
+        Assert.Empty(converted.Cards);
+        Assert.Contains(log, l => l.Contains("\"Drives\" holds no card"));
+    }
+
+    [Fact]
+    public void Placing_a_saved_overview()
+    {
+        var saved = new GridCard(CardCatalog.ZoneId, 0, 0, 4, 2, Inner: [new("gpu1.load", 0, 0, 2, 2), new("gpu1.fan", 2, 0, 2, 1)]) { Name = "GPU 1" };
+        var medium = new CardGrid([], 18, 5, CellSize.Medium);
+
+        var same = medium.PlaceOverview(saved, CellSize.Medium, 3, 2);
+        var placed = Assert.Single(same.Cards);
+        Assert.Equal((3, 2, 4, 2, "GPU 1"), (placed.Col, placed.Row, placed.W, placed.H, placed.Name));
+
+        var small = new CardGrid([], 23, 7, CellSize.Small).PlaceOverview(saved, CellSize.Medium, 0, 0);
+        var onSmall = Assert.Single(small.Cards);
+        Assert.Equal(CellSize.Small, onSmall.CellSize);
+        Assert.True(onSmall.W > 4);                                   // more, smaller cells
+        Assert.All(onSmall.Inner!, c => Assert.True(CardGrid.SizeFits(c.Content, c.W, c.H, CellSize.Small), c.ToString()));
+
+        var full = new CardGrid([new("overview.cpu", 0, 0, 16, 5)], 18, 5, CellSize.Medium);
+        Assert.Same(full, full.PlaceOverview(saved, CellSize.Medium, 16, 0));   // no room: unchanged
     }
 }

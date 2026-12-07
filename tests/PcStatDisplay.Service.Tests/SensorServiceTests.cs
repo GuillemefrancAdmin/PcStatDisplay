@@ -1,4 +1,6 @@
 using System.IO;
+using LibreHardwareMonitor.Hardware;
+using PcStatDisplay.Models;
 using PcStatDisplay.Services;
 
 namespace PcStatDisplay.Service.Tests;
@@ -79,8 +81,15 @@ public class DriveStatsTests
     public void Missing_drive_gives_nulls() => Assert.Equal((null, null), DriveStats.Read("Q:\\"));
 }
 
+[Collection("Log")]
 public class AsusEcTests
 {
+    /// <summary>The raw bytes a healthy EC hands back: 0x30-0x33 temperatures, 0xB0-0xB1 fan RPM.</summary>
+    static readonly byte[] Raw = [33, 44, 30, 49, 0x04, 0x8B];
+
+    /// <summary>A reader that throws when the EC cannot be reached, the way a held ISA bus mutex does.</summary>
+    static Func<ushort[], byte[]> Busy() => _ => throw new InvalidOperationException("The EC bus mutex is held");
+
     [Fact]
     public void Decodes_temperatures_and_big_endian_fan()
     {
@@ -107,6 +116,57 @@ public class AsusEcTests
     [InlineData("ASUS ROG STRIX X870E-E GAMING WIFI", false)]
     [InlineData(null, false)]
     public void Only_the_known_board_is_read(string? board, bool expected) => Assert.Equal(expected, AsusEc.Supports(board));
+
+    [Fact]
+    public void Ten_failed_reads_close_the_latch_and_blank_the_tiles()
+    {
+        DateTime now = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var ec = new AsusEc(() => now, Busy());
+
+        for (int i = 0; i < AsusEc.MaxFailures; i++) ec.Read();   // the EC keeps failing
+
+        Assert.True(ec.Latched);                        // the failure count reached MaxFailures
+        Assert.Equal(AsusEc.MaxFailures, ec.Failures);
+        Assert.Empty(ec.Read());                            // CPU, VRM and CPU OPT tiles now show "--"
+        Assert.Contains(Log.Recent, l => l.Contains("failed reads in a row"));
+    }
+
+    [Fact]
+    public void A_readable_ec_reopens_the_latch_without_a_restart()
+    {
+        DateTime now = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        bool readable = false;
+        var ec = new AsusEc(() => now, _ => readable ? Raw : throw new InvalidOperationException("The EC bus mutex is held"));
+
+        for (int i = 0; i < AsusEc.MaxFailures; i++) ec.Read();   // the latch closes, tiles blank
+        Assert.True(ec.Latched);
+
+        now += AsusEc.RetryWindow;                                // the cooldown has passed
+        readable = true;                                          // the EC is readable again
+
+        var v = ec.Read();
+        Assert.False(ec.Latched);                                 // it reopened on its own, no restart needed
+        Assert.Equal(0, ec.Failures);
+        Assert.Equal(5, v.Count);                                 // every tile is back
+        Assert.Equal(33, v["/asus-ec/temperature/cpu"]);
+        Assert.Equal(1163, v["/asus-ec/fan/cpu-opt"]);
+    }
+
+    [Fact]
+    public void A_failed_retry_stays_blanked_and_does_not_retry_before_the_window()
+    {
+        DateTime now = new(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        var ec = new AsusEc(() => now, Busy());
+
+        for (int i = 0; i < AsusEc.MaxFailures; i++) ec.Read();   // the latch closes, tiles blank
+        Assert.True(ec.Latched);
+
+        now += AsusEc.RetryWindow;                                // the cooldown passed: one attempt only
+        Assert.Empty(ec.Read());                               // it failed again, tiles still "--"
+        Assert.Empty(ec.Read());                               // no second attempt before the window passes again
+        Assert.True(ec.Latched);                                  // the latch never reopened
+        Assert.Contains(Log.Recent, l => l.Contains("read failed again"));
+    }
 
     [Fact]
     public void Shipped_map_uses_only_known_ec_identifiers()
@@ -144,5 +204,69 @@ public class LogRotationTests
             Log.FilePath = previous;
             Directory.Delete(dir, true);
         }
+    }
+}
+
+/// <summary>The readings added with protocol v2: per-core loads averaged from their threads, clocks in GHz, CCD temperatures.</summary>
+[Collection("Log")]
+public class SensorReadingTests
+{
+    static PanelSnapshot Poll(string json, Dictionary<string, SensorService.RawSensorValue> values)
+    {
+        var service = new SensorService(SensorMap.Parse(json));
+        service._storageValues = new Dictionary<string, SensorService.RawSensorValue>(values, StringComparer.Ordinal);
+        try { return service.Poll(); }
+        finally { service.Dispose(); }
+    }
+
+    [Fact]
+    public void A_core_reads_the_average_of_its_threads()
+    {
+        var s = Poll("""
+            {
+              "cpu.core1.load": ["/amdcpu/0/load/2", "/amdcpu/0/load/3"],
+              "cpu.core2.load": ["/amdcpu/0/load/4", "/amdcpu/0/load/5"],
+              "cpu.core3.load": ["/amdcpu/0/load/6", "/amdcpu/0/load/7"]
+            }
+            """, new()
+        {
+            ["/amdcpu/0/load/2"] = new(10f, SensorType.Load), ["/amdcpu/0/load/3"] = new(30f, SensorType.Load),
+            ["/amdcpu/0/load/4"] = new(50f, SensorType.Load),                                       // one thread missing
+        });
+
+        Assert.NotNull(s.CpuCoreLoads);
+        Assert.Equal(SensorMap.CoreCount, s.CpuCoreLoads!.Count);
+        Assert.Equal(20.0, s.CoreLoad(1));
+        Assert.Equal(50.0, s.CoreLoad(2));   // the thread that has a value
+        Assert.Null(s.CoreLoad(3));          // neither has
+        Assert.Null(s.CoreLoad(16));         // unmapped
+    }
+
+    [Fact]
+    public void No_core_mapped_gives_no_core_list()
+    {
+        var s = Poll("""{ "cpu.load": "/amdcpu/0/load/0" }""", new());
+        Assert.Null(s.CpuCoreLoads);
+    }
+
+    [Fact]
+    public void Clocks_are_shown_in_GHz_and_CCDs_in_degrees()
+    {
+        var s = Poll("""
+            { "cpu.clock": "/amdcpu/0/clock/1", "gpu1.clock": "/gpu-nvidia/0/clock/0",
+              "cpu.ccd1.temp": "/amdcpu/0/temperature/3", "cpu.ccd2.temp": "/amdcpu/0/temperature/4" }
+            """, new()
+        {
+            ["/amdcpu/0/clock/1"] = new(5045f, SensorType.Clock),
+            ["/gpu-nvidia/0/clock/0"] = new(2850f, SensorType.Clock),
+            ["/amdcpu/0/temperature/3"] = new(28.875f, SensorType.Temperature),
+            ["/amdcpu/0/temperature/4"] = new(34.75f, SensorType.Temperature),
+        });
+
+        Assert.Equal(5.045, s.CpuClockGHz!.Value, 3);
+        Assert.Equal(2.85, s.Gpu1.ClockGHz!.Value, 3);
+        Assert.Null(s.Gpu2.ClockGHz);
+        Assert.Equal(28.875, s.Ccd1Temp);
+        Assert.Equal(34.75, s.Ccd2Temp);
     }
 }

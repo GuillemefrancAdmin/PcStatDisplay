@@ -111,7 +111,7 @@ public sealed class SensorPipeClientTests : IDisposable
     [Fact]
     public void Other_protocol_version_reports_mismatch_and_no_snapshot()
     {
-        using var server = new FakeServer(_name, version: 2);
+        using var server = new FakeServer(_name, version: SensorProtocol.Version + 1);
         _client.Start();
         Assert.Equal(FeedStatus.VersionMismatch, Take(_statuses));
         Assert.Empty(_snapshots);

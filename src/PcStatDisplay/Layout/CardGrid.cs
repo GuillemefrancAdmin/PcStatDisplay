@@ -55,6 +55,22 @@ public sealed record GridCard(string Content, int Col, int Row, int W, int H,
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Plain { get; init; }
 
+    /// <summary>A zone overview card's name (its menu heading and tooltip); null for other cards.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Name { get; init; }
+
+    /// <summary>True for a zone overview card: whole cards in <see cref="Inner"/>, at cells relative to the card.</summary>
+    [JsonIgnore]
+    public bool IsZone => Content == CardCatalog.ZoneId;
+
+    /// <summary>A zone card's size by its cards: the right and bottom edge of the furthest one ((0, 0) with none).</summary>
+    [JsonIgnore]
+    public (int W, int H) ZoneExtent => Inner is { Count: > 0 } inner ? (inner.Max(c => c.Col + c.W), inner.Max(c => c.Row + c.H)) : (0, 0);
+
+    /// <summary>A zone card's size is fixed to its cards: true when it is exactly their extent.</summary>
+    [JsonIgnore]
+    public bool ZoneSizeFits => IsZone && Inner is { Count: > 0 } && ZoneExtent == (W, H);
+
     /// <summary>The cells taken by the head of an overview card (its variant's minimum size, top-left); null for other contents.</summary>
     [JsonIgnore]
     public (int W, int H)? HeadSize => CardCatalog.Find(Content) is { Kind: CardKind.Cpu or CardKind.Gpu1 or CardKind.Gpu2 } c
@@ -108,6 +124,7 @@ public sealed record GridCard(string Content, int Col, int Row, int W, int H,
     /// </summary>
     public bool InnerFits(GridCard c, int ignore = -1)
     {
+        if (IsZone) return false;   // a zone card's cards are whole cards, not placed readings
         if (c.Col < 0 || c.Row < 0 || c.Col + c.W > W || c.Row + c.H > H || (Inner ?? []).Where((_, i) => i != ignore).Any(o => o.Overlaps(c)))
             return false;
         if (IsSeparator)
@@ -126,7 +143,7 @@ public sealed record GridCard(string Content, int Col, int Row, int W, int H,
     /// </summary>
     public GridCard FitInner()
     {
-        if (Inner is null) return this;
+        if (Inner is null || IsZone) return this;   // a zone card's cards are kept as they are (see CardGrid.Normalise)
         var kept = new List<GridCard>();
         foreach (var raw in Inner)
         {
@@ -319,7 +336,7 @@ public sealed record CardGrid(IReadOnlyList<GridCard> Cards,
     /// smallest its variants need (2×1 Medium cells; a temperature 2 wide or 1 tall: not every size above it fits, see <see cref="SizeFits"/>).
     /// </summary>
     public static (int W, int H) MinSizeOf(string content, CellSize size) =>
-        Separators.Is(content) ? (1, 1) : CardCatalog.Find(content) is { } c
+        Separators.Is(content) || content == CardCatalog.ZoneId ? (1, 1) : CardCatalog.Find(content) is { } c
             ? c.Kind == CardKind.DriveOverview ? (3, 7) : c.MinSize(size)
             : CellScale.MinCard(size);
 
@@ -332,9 +349,23 @@ public sealed record CardGrid(IReadOnlyList<GridCard> Cards,
     /// <summary>The smallest size of <paramref name="card"/> on this grid's cells.</summary>
     public (int W, int H) MinSizeOf(GridCard card) => MinSizeOf(card.Content, CellSize);
 
-    /// <summary>The cards, each told the cell size <paramref name="size"/>.</summary>
+    /// <summary>
+    /// Whether <paramref name="card"/> may be W×H: a zone card only at its cards' extent (<see cref="GridCard.ZoneSizeFits"/>),
+    /// any other card when its content has a variant for that size (<see cref="SizeFits(string, int, int, CellSize)"/>).
+    /// </summary>
+    public static bool SizeRule(GridCard card, CellSize size) =>
+        card.IsZone ? card.ZoneSizeFits : SizeFits(card.Content, card.W, card.H, size);
+
+    /// <summary>The cards, each told the cell size <paramref name="size"/> (a zone card's cards too).</summary>
     static List<GridCard> Stamp(IEnumerable<GridCard> cards, CellSize size) =>
-        cards.Select(c => c.CellSize == size ? c : c with { CellSize = size }).ToList();
+        cards.Select(c => Stamp(c, size)).ToList();
+
+    static GridCard Stamp(GridCard c, CellSize size)
+    {
+        var stamped = c.CellSize == size ? c : c with { CellSize = size };
+        return stamped.IsZone && stamped.Inner is { } inner && inner.Any(i => i.CellSize != size || i.IsZone)
+            ? stamped with { Inner = Stamp(inner, size) } : stamped;
+    }
 
     /// <summary>
     /// The default cards, on the 18 × 5 header-bar grid: three 6×4 overviews (full head), each with three 2×1 one-line
@@ -349,7 +380,7 @@ public sealed record CardGrid(IReadOnlyList<GridCard> Cards,
 
     public static readonly CardGrid Empty = new([]);
 
-    public bool InBounds(GridCard c) => SizeFits(c.Content, c.W, c.H, CellSize) && c.Col >= 0 && c.Row >= 0
+    public bool InBounds(GridCard c) => SizeRule(c, CellSize) && c.Col >= 0 && c.Row >= 0
         && c.Col + c.W <= Columns && c.Row + c.H <= Rows;
 
     /// <summary>
@@ -363,7 +394,7 @@ public sealed record CardGrid(IReadOnlyList<GridCard> Cards,
         var kept = new List<GridCard>();
         foreach (var c in Stamp(Cards, cellSize))
         {
-            var (minW, minH) = MinSizeOf(c.Content, cellSize);
+            var (minW, minH) = c.IsZone ? (c.W, c.H) : MinSizeOf(c.Content, cellSize);   // a zone card is never shrunk
             if (c.Col + minW > columns || c.Row + minH > rows)
             {
                 warn?.Invoke($"Card grid: \"{c.Content}\" at column {c.Col + 1}, row {c.Row + 1} no longer fits the {columns} × {rows} grid; removed.");
@@ -546,6 +577,15 @@ public sealed record CardGrid(IReadOnlyList<GridCard> Cards,
         double pw = to.CellW + Gap, ph = to.CellH + Gap;
         var cards = Cards.Select(c =>
         {
+            if (c.IsZone)
+            {
+                // its cards converted like a grid from the zone's corner (they may need more cells than the zone's
+                // rounded size: up to the canvas edge), the zone then fitted to them
+                var zr = from.Rect(c);
+                var (zc, _) = Span(zr.Left - from.Area.X, zr.Right - from.Area.X, pw, 1, to.Columns);
+                var (zrow, _) = Span(zr.Top - from.Area.Y, zr.Bottom - from.Area.Y, ph, 1, to.Rows);
+                return ConvertZone(c with { Col = zc, Row = zrow }, Cells(from, c.W, c.H), Cells(to, to.Columns - zc, to.Rows - zrow), warn);
+            }
             var (minW, minH) = MinSizeOf(c.Content, to.Size);
             var r = from.Rect(c);
             var (col, w) = Span(r.Left - from.Area.X, r.Right - from.Area.X, pw, minW, to.Columns);
@@ -568,7 +608,7 @@ public sealed record CardGrid(IReadOnlyList<GridCard> Cards,
                 return i with { Col = ic, Row = jr, W = iw, H = ih };
             }).ToList();
             return c with { Col = col, Row = row, W = w, H = h, Inner = inner, CellSize = to.Size };
-        }).ToList();
+        }).OfType<GridCard>().ToList();
         // lines: the nearest gap to their pixel position, the nearest cells along
         var lines = Lines?.Select(l =>
         {
@@ -584,6 +624,45 @@ public sealed record CardGrid(IReadOnlyList<GridCard> Cards,
     }
 
     private const double Gap = GridGeometry.Gap;
+
+    /// <summary>A grid of <paramref name="w"/> × <paramref name="h"/> cells as big as those of <paramref name="g"/>, at the origin.</summary>
+    static GridGeometry Cells(GridGeometry g, int w, int h) =>
+        new(new System.Windows.Rect(0, 0, g.SpanW(Math.Max(1, w)), g.SpanH(Math.Max(1, h))), Math.Max(1, w), Math.Max(1, h), g.Size);
+
+    /// <summary>
+    /// Zone card <paramref name="zone"/>'s cards converted from <paramref name="from"/> (the zone's own cells) to
+    /// <paramref name="to"/> (cells from the zone's corner, as many as there is room for) like a grid (<see cref="ConvertTo"/>: placed readings and zones inside included), and the card
+    /// fitted to what is left; null (reported) when no card is left.
+    /// </summary>
+    static GridCard? ConvertZone(GridCard zone, GridGeometry from, GridGeometry to, Action<string>? warn)
+    {
+        string where = $"zone overview card \"{zone.Name}\"";
+        var inner = new CardGrid(zone.Inner ?? [], from.Columns, from.Rows, from.Size)
+            .ConvertTo(from, to, m => warn?.Invoke(m.Replace("Card grid: ", $"Card grid: in {where}: ")));
+        if (FitZone(zone with { CellSize = to.Size }, inner.Cards) is { } fitted) return fitted;
+        warn?.Invoke($"Card grid: {where} holds no card on {to.Size.Label()} cells; removed.");
+        return null;
+    }
+
+    /// <summary>
+    /// A copy of zone card <paramref name="zone"/> (made on <paramref name="savedOn"/> cells) with its top-left at a cell,
+    /// converted to this grid's cell size first (as a layout from another cell size is, see <see cref="ConvertTo"/>).
+    /// Unchanged if it doesn't fit there whole: it is never shrunk.
+    /// </summary>
+    public CardGrid PlaceOverview(GridCard zone, CellSize savedOn, int col, int row, Action<string>? warn = null)
+    {
+        if (!zone.IsZone || zone.Inner is not { Count: > 0 }) return this;
+        GridCard? card = zone with { Col = 0, Row = 0 };
+        if (savedOn != CellSize)
+        {
+            // the zone's cells on the reference grid of its size, to cells of this size from the target cell to the edge
+            var from = Cells(CellScale.Reference(savedOn), zone.W, zone.H);
+            card = ConvertZone(card, from, Cells(CellScale.Reference(CellSize), Columns - col, Rows - row), warn);
+        }
+        if (card is null) return this;
+        card = Stamp(card with { Col = card.Col + col, Row = card.Row + row }, CellSize);
+        return Fits(card) ? this with { Cards = [.. Cards, card] } : this;
+    }
 
     /// <summary>
     /// Where a copy of card <paramref name="index"/> would go: the first place of the same size that fits, in reading
@@ -616,7 +695,7 @@ public sealed record CardGrid(IReadOnlyList<GridCard> Cards,
         var grid = this;
         foreach (var id in ids)
         {
-            if (grid.Cards.Any(c => c.Content == id) || CardCatalog.Find(id) is not { } content) continue;
+            if (grid.Cards.Any(c => c.Content == id) || CardCatalog.Find(id) is not { Kind: not CardKind.Zone } content) continue;
             var size = content.DefaultSizeFor(CellSize);
             CardGrid? next = null;
             foreach (var (col, row) in grid.FreeCells())
@@ -712,6 +791,20 @@ public sealed record CardGrid(IReadOnlyList<GridCard> Cards,
             if (raw is null) continue;
             var c = raw with { CellSize = CellSize };
             string where = $"\"{c.Content}\" at column {c.Col + 1}, row {c.Row + 1} ({c.W}×{c.H})";
+            if (c.IsZone && isKnown(c.Content))
+            {
+                if (NormaliseZone(c, where, warn) is not { } zone)
+                {
+                    warn?.Invoke($"Card grid: zone overview card {where} holds no card; removed.");
+                    continue;
+                }
+                c = zone;
+                where = $"zone overview card \"{c.Name}\" at column {c.Col + 1}, row {c.Row + 1} ({c.W}×{c.H})";
+                if (!InBounds(c)) warn?.Invoke($"Card grid: {where} is outside the grid; dropped.");
+                else if (kept.Any(k => k.Overlaps(c))) warn?.Invoke($"Card grid: {where} overlaps another card; dropped.");
+                else kept.Add(c);
+                continue;
+            }
             if (c.Content is null || !isKnown(c.Content)) warn?.Invoke($"Card grid: unknown card {where}; dropped.");
             else if (!InBounds(c)) warn?.Invoke($"Card grid: card {where} is outside the grid; dropped.");
             else if (kept.Any(k => k.Overlaps(c))) warn?.Invoke($"Card grid: card {where} overlaps another card; dropped.");
@@ -743,4 +836,92 @@ public sealed record CardGrid(IReadOnlyList<GridCard> Cards,
         }
         return new CardGrid(kept, Columns, Rows, CellSize, FitLines(Columns, Rows, warn));
     }
+
+    /// <summary>
+    /// A zone card's cards made usable, as a grid of the card's size: unknown contents, separators, cards outside the
+    /// card or overlapping an earlier one are dropped (reported), as are their unknown readings; a zone inside is
+    /// normalised the same way. The card is then fitted to what is left (moved and sized to its cards' extent); null
+    /// when no card is left.
+    /// </summary>
+    GridCard? NormaliseZone(GridCard zone, string where, Action<string>? warn)
+    {
+        var inner = new CardGrid((zone.Inner ?? []).Where(i => i is not null).ToList(), Math.Max(1, zone.W), Math.Max(1, zone.H), CellSize)
+            .Normalise(id => CardCatalog.IsKnown(id) && !Separators.Is(id), m => warn?.Invoke($"{m.Replace("Card grid: ", $"Card grid: in {where}: ")}"));
+        return FitZone(zone, inner.Cards);
+    }
+
+    /// <summary><paramref name="zone"/> holding <paramref name="cards"/>, moved and sized to their extent; null when there are none.</summary>
+    static GridCard? FitZone(GridCard zone, IReadOnlyList<GridCard> cards)
+    {
+        if (cards.Count == 0) return null;
+        int left = cards.Min(c => c.Col), top = cards.Min(c => c.Row);
+        var shifted = cards.Select(c => c with { Col = c.Col - left, Row = c.Row - top }).ToList();
+        return zone with
+        {
+            Col = zone.Col + left, Row = zone.Row + top,
+            W = shifted.Max(c => c.Col + c.W), H = shifted.Max(c => c.Row + c.H),
+            Inner = shifted,
+        };
+    }
+
+    // --- zone overview cards ---
+
+    /// <summary>
+    /// The traced cells (<paramref name="col"/>, <paramref name="row"/>, <paramref name="w"/> × <paramref name="h"/>)
+    /// grown to hold every card they touch whole (separators aren't taken), repeating while growing touches more; null
+    /// when no card is touched.
+    /// </summary>
+    public (int Col, int Row, int W, int H)? ZoneFor(int col, int row, int w, int h)
+    {
+        int left = col, top = row, right = col + w, bottom = row + h;
+        bool any = false, grown = true;
+        while (grown)
+        {
+            grown = false;
+            foreach (var c in Cards)
+            {
+                if (c.IsSeparator || !c.Overlaps(new GridCard("", left, top, right - left, bottom - top))) continue;
+                any = true;
+                if (c.Col < left) { left = c.Col; grown = true; }
+                if (c.Row < top) { top = c.Row; grown = true; }
+                if (c.Col + c.W > right) { right = c.Col + c.W; grown = true; }
+                if (c.Row + c.H > bottom) { bottom = c.Row + c.H; grown = true; }
+            }
+        }
+        return any ? (left, top, right - left, bottom - top) : null;
+    }
+
+    /// <summary>The indexes of the cards (not separators) inside a zone grown by <see cref="ZoneFor"/>.</summary>
+    public IReadOnlyList<int> CardsIn((int Col, int Row, int W, int H) zone) =>
+        Enumerable.Range(0, Cards.Count).Where(i => !Cards[i].IsSeparator
+            && Cards[i].Overlaps(new GridCard("", zone.Col, zone.Row, zone.W, zone.H))).ToList();
+
+    /// <summary>
+    /// The cards in <paramref name="zone"/> (see <see cref="ZoneFor"/>) made one zone overview card named
+    /// <paramref name="name"/>, covering their extent, each kept whole (content, readings, labels, styles) at its cell
+    /// relative to the card. Unchanged when the zone holds no card, or a separator lies across their extent.
+    /// </summary>
+    public CardGrid Group((int Col, int Row, int W, int H) zone, string name)
+    {
+        var picked = CardsIn(zone);
+        if (picked.Count == 0) return this;
+        var cards = picked.Select(i => Cards[i]).ToList();
+        var card = FitZone(new GridCard(CardCatalog.ZoneId, 0, 0, 1, 1) { CellSize = CellSize, Name = name }, cards)!;
+        var rest = Cards.Where((_, i) => !picked.Contains(i)).ToList();
+        if (rest.Any(c => c.Overlaps(card))) return this;
+        return this with { Cards = [.. rest, card] };
+    }
+
+    /// <summary>Zone card <paramref name="index"/> replaced by its cards, each at its own cells on the grid; unchanged for other cards.</summary>
+    public CardGrid Ungroup(int index)
+    {
+        if (index < 0 || index >= Cards.Count || Cards[index] is not { IsZone: true, Inner: { } inner } zone) return this;
+        var cards = inner.Select(c => Stamp(c with { Col = zone.Col + c.Col, Row = zone.Row + c.Row }, CellSize));
+        return this with { Cards = [.. Cards.Take(index), .. cards, .. Cards.Skip(index + 1)] };
+    }
+
+    /// <summary>Gives zone card <paramref name="index"/> another name (trimmed); unchanged for other cards or an empty name.</summary>
+    public CardGrid Rename(int index, string name) =>
+        index < 0 || index >= Cards.Count || !Cards[index].IsZone || string.IsNullOrWhiteSpace(name) ? this
+            : WithCard(index, Cards[index] with { Name = name.Trim() });
 }

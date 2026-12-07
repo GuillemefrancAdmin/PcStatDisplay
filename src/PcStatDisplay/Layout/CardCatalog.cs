@@ -4,7 +4,7 @@ using PcStatDisplay.Theme;
 namespace PcStatDisplay.Layout;
 
 /// <summary>What kind of content a card shows (decides how its variants are drawn).</summary>
-public enum CardKind { Cpu, Gpu1, Gpu2, Group, Reading, Separator, DriveOverview, Text }
+public enum CardKind { Cpu, Gpu1, Gpu2, Group, Reading, Separator, DriveOverview, Text, Zone }
 
 /// <summary>
 /// A way of drawing a content, used when the card is at least <see cref="MinW"/>×<see cref="MinH"/> Medium cells, or —
@@ -66,6 +66,14 @@ public static class CardCatalog
     public const string TextCardId = "text";
     /// <summary>The separators' group (not one of <see cref="Groups"/>: separators aren't in the card catalogue menus).</summary>
     public const string SeparatorGroup = "Separators";
+    /// <summary>
+    /// The zone overview card's content id: the user's own overview, a group of whole cards kept in its
+    /// <see cref="GridCard.Inner"/> (zone-relative cells) and named by <see cref="GridCard.Name"/>. Not in the catalogue
+    /// menus: zone cards are made with Create overview from zone and placed from My overviews.
+    /// </summary>
+    public const string ZoneId = "zone";
+    /// <summary>The zone card's group (not one of <see cref="Groups"/>).</summary>
+    public const string ZoneGroup = "My overviews";
 
     /// <summary>
     /// Every reading — and the CPU and GPU overviews, by their load — also comes smaller than a line: "strip", name and
@@ -107,17 +115,18 @@ public static class CardCatalog
             new("overview.cpu", OverviewGroup, "CPU", CardKind.Cpu, Palette.Cpu, (6, 4), Overview),
             new("overview.gpu1", OverviewGroup, "GPU 1", CardKind.Gpu1, Palette.Gpu1, (6, 4), Overview),
             new("overview.gpu2", OverviewGroup, "GPU 2", CardKind.Gpu2, Palette.Gpu2, (6, 4), Overview),
-            new("overview.fans", OverviewGroup, "Fans", CardKind.Group, Palette.Net, (8, 4), Blocks,
+            new("overview.fans", OverviewGroup, "Fans", CardKind.Group, SensorCatalog.Neutral, (8, 4), Blocks,
                 ["fan.aio", "fan.cpu", "fan.cpuopt", "fan.chassis3", "fan.chassis5", "gpu1.fan", "gpu2.fan"]),
-            new("overview.storage", OverviewGroup, "Storage", CardKind.Group, Palette.Net, (8, 4), Blocks,
+            new("overview.storage", OverviewGroup, "Storage", CardKind.Group, SensorCatalog.Neutral, (8, 4), Blocks,
                 ["drive1.used", "drive1.temp", "drive1.read", "drive1.write", "drive2.used", "drive2.temp", "drive2.read", "drive2.write"]),
-            new("overview.drives", OverviewGroup, "Drive overview (3×7)", CardKind.DriveOverview, Palette.Net, (3, 7), Blocks),
+            new("overview.drives", OverviewGroup, "Drive overview (3×7)", CardKind.DriveOverview, SensorCatalog.Neutral, (3, 7), Blocks),
             new("overview.network", OverviewGroup, "Network", CardKind.Group, Palette.Net, (4, 2), Blocks, ["net.down", "net.up"]),
         };
         // Legacy reading separators: retained for saved layouts and former bars, but new dividers are GridLine values.
         // a card showing the user's own text (Canvas ▸ Edit text)
         list.Add(new(TextCardId, OverviewGroup, "Text", CardKind.Text, Palette.Text, (4, 1),
             [new("text", 2, 1, StripWidth, Controls.BarItem.TightHeight), new("text", 2, 1, MiniWidth, Controls.StatTile.CompactHeight), new("text", 2, 1)]));
+        list.Add(new(ZoneId, ZoneGroup, "Overview", CardKind.Zone, SensorCatalog.Neutral, (2, 1), [new("zone", 2, 1)]));
         list.Add(new(Separators.Horizontal, SeparatorGroup, "Horizontal separator", CardKind.Separator, Palette.Muted, (18, 1), [new("separator", 2, 1)]));
         list.Add(new(Separators.Vertical, SeparatorGroup, "Vertical separator", CardKind.Separator, Palette.Muted, (2, 5), [new("separator", 2, 2)]));
         foreach (var d in SensorCatalog.All)

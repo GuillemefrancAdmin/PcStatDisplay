@@ -36,12 +36,82 @@ public sealed record LayoutPreset(string Id, string Name, string Tooltip, CardGr
 /// </summary>
 public static class LayoutPresets
 {
-    /// <summary>The default layout (Canvas ▸ Default layout) on <paramref name="size"/> cells: the standard header as a separator and the default cards.</summary>
-    public static CardGrid Default(CellSize size, Action<string>? warn = null) =>
-        BarLayout.ToSeparators(CardGrid.Default, PanelBars.StandardHeader, BarLayout.AuthoredGrid(PanelBars.StandardHeader), size, warn);
+    /// <summary>
+    /// The readings the default layout adds where its conversion leaves room, each beside an overview card: Tctl, Board
+    /// and VRM beside the CPU card, drive 1's beside GPU 1, drive 2's beside GPU 2. Only Extra small cells have room.
+    /// </summary>
+    public static readonly IReadOnlyList<(string Overview, string[] Readings)> DefaultExtraGroups =
+    [
+        ("overview.cpu", ["temp.tctl", "temp.board", "temp.vrm"]),
+        ("overview.gpu1", ["drive1.used", "drive1.free", "drive1.read", "drive1.write"]),
+        ("overview.gpu2", ["drive2.used", "drive2.free", "drive2.read", "drive2.write"]),
+    ];
+
+    /// <summary>Every reading of <see cref="DefaultExtraGroups"/>, in order.</summary>
+    public static IReadOnlyList<string> DefaultExtras { get; } = DefaultExtraGroups.SelectMany(g => g.Readings).ToList();
+
+    /// <summary>
+    /// The default layout (Canvas ▸ Default layout) on <paramref name="size"/> cells: the standard header as a separator
+    /// and the default cards, then <see cref="DefaultExtraGroups"/> where there is room (see <see cref="AddBeside"/>);
+    /// the readings left out are reported.
+    /// </summary>
+    public static CardGrid Default(CellSize size, Action<string>? warn = null)
+    {
+        var grid = BarLayout.ToSeparators(CardGrid.Default, PanelBars.StandardHeader, BarLayout.AuthoredGrid(PanelBars.StandardHeader), size, warn);
+        var left = new List<string>();
+        foreach (var (overview, readings) in DefaultExtraGroups)
+        {
+            var next = AddBeside(grid, overview, readings);
+            if (ReferenceEquals(next, grid)) left.AddRange(readings);
+            grid = next;
+        }
+        if (left.Count > 0)
+            warn?.Invoke($"Default layout: no room on {size.Label()} cells for {string.Join(", ", left)}; left out.");
+        return grid;
+    }
+
+    /// <summary>
+    /// <paramref name="readings"/> in a column beside overview card <paramref name="overview"/>. An overview wider than
+    /// its head whose free cells are too thin for a reading placed in it is cut to the head's width (it draws the same:
+    /// only the head is drawn there), and the readings share the freed columns' full height, top to bottom, the first
+    /// ones taking the rows left over. Unchanged unless every reading fits.
+    /// </summary>
+    static CardGrid AddBeside(CardGrid grid, string overview, string[] readings)
+    {
+        int i = grid.Cards.ToList().FindIndex(c => c.Content == overview);
+        if (i < 0 || grid.Cards[i] is not { HeadSize: { } head } card || head.W >= card.W || HasInnerRoom(grid, card)
+            || readings.Length > card.H)
+            return grid;
+        var next = grid.Reframe(i, card.Col, card.Row, head.W, card.H);
+        if (ReferenceEquals(next, grid)) return grid;
+        int col = card.Col + head.W, w = card.W - head.W, row = card.Row;
+        for (int k = 0; k < readings.Length; k++)
+        {
+            int h = card.H / readings.Length + (k < card.H % readings.Length ? 1 : 0);
+            var reading = new GridCard(readings[k], col, row, w, h) { CellSize = grid.CellSize };
+            if (!next.Fits(reading)) return grid;
+            next = next with { Cards = [.. next.Cards, reading] };
+            row += h;
+        }
+        return next;
+    }
+
+    /// <summary>True if some free cell of an overview card takes a placed reading of the smallest card.</summary>
+    static bool HasInnerRoom(CardGrid grid, GridCard card)
+    {
+        var (w, h) = grid.MinCard;
+        for (int row = 0; row < card.H; row++)
+            for (int col = 0; col < card.W; col++)
+                if (card.InnerFits(new GridCard("", col, row, w, h))) return true;
+        return false;
+    }
 
     static GridCard C(string id, int col, int row, int w, int h, params GridCard[] inner) =>
         new(id, col, row, w, h, Inner: inner.Length > 0 ? inner : null);
+
+    /// <summary>One-line readings two to a row from (<paramref name="col"/>, <paramref name="row"/>) down: <paramref name="w1"/> then <paramref name="w2"/> columns wide.</summary>
+    static IEnumerable<GridCard> Pairs(int col, int row, int w1, int w2, string[] ids) =>
+        ids.Select((id, i) => i % 2 == 0 ? C(id, col, row + i / 2, w1, 1) : C(id, col + w1, row + i / 2, w2, 1));
 
     static PanelBars Header(params string?[] slots) => new(Header: true, HeaderSlots: slots);
 
@@ -172,5 +242,58 @@ public static class LayoutPresets
             [
                 new GridLine(false, 3, 1, 7), new GridLine(false, 10, 1, 7), new GridLine(false, 17, 1, 7), new GridLine(false, 24, 1, 7),
             ])),
+
+        // every reading of the catalogue but the 16 per-core loads (too many to read beside the rest), once each, on
+        // Extra small cells (30 × 9) with every cell used: the CPU card with Tctl, Board, VRM and its clock under its
+        // gauge; both GPU gauges with their other readings and the fans under them; the clock, LM Studio, network, CCDs
+        // and a column per drive on the right
+        LayoutPreset.FromGrid("full-stats", "Full stats",
+            "Every reading at once but the per-core loads: the CPU, GPU, fan, drive, network, clock and LM Studio readings, on Extra small cells.",
+            new CardGrid(
+            [
+                C("overview.cpu", 0, 0, 8, 9,
+                    C("temp.tctl", 0, 5, 4, 2), C("temp.board", 4, 5, 4, 2), C("temp.vrm", 0, 7, 4, 2), C("cpu.clock", 4, 7, 4, 2)),
+                C("overview.gpu1", 8, 0, 7, 5), C("overview.gpu2", 15, 0, 7, 5),
+                .. Pairs(8, 5, 3, 4, ["gpu1.memtemp", "gpu1.clock", "gpu1.limit", "gpu1.vram", "gpu1.fan", "fan.chassis3", "fan.aio", "fan.cpu"]),
+                .. Pairs(15, 5, 3, 4, ["gpu2.memtemp", "gpu2.clock", "gpu2.limit", "gpu2.vram", "gpu2.fan", "fan.chassis5", "fan.cpuopt", "ram.used"]),
+                .. Pairs(22, 0, 4, 4, ["sys.clock", "sys.date", "sys.uptime", "lmstudio.model", "net.down", "net.up", "temp.ccd1", "temp.ccd2",
+                    "drive1.used", "drive2.used", "drive1.free", "drive2.free", "drive1.temp", "drive2.temp",
+                    "drive1.read", "drive2.read", "drive1.write", "drive2.write"]),
+            ], CanvasGeometry.For(CellSize.ExtraSmall, null).Grid.Columns, CanvasGeometry.For(CellSize.ExtraSmall, null).Grid.Rows, CellSize.ExtraSmall)),
+
+        // from the user's own "frank ai" layout, on Extra small cells (30 × 9) with lines between the columns, every cell
+        // used: a top strip (time, LM Studio, network); the drives on the left; a column each for the CPU, GPU 1 and GPU 2
+        // with load and memory rings (maximum and total shown) and their power, temperatures, clocks and fans under them;
+        // board temperatures and case fans in a bottom strip
+        LayoutPreset.FromGrid("workstation", "Workstation",
+            "Load and memory rings for the CPU and both GPUs with their power, temperatures, clocks and fans; the drives; time, LM Studio and network on top; board temperatures and case fans at the bottom.",
+            new CardGrid(
+            [
+                C("sys.clock", 0, 0, 5, 1), C("sys.date", 5, 0, 5, 1), C("sys.uptime", 10, 0, 5, 1), C("lmstudio.model", 15, 0, 7, 1),
+                C("net.down", 22, 0, 4, 1), C("net.up", 26, 0, 4, 1),
+                C("drive1.read", 0, 1, 6, 1), C("drive1.write", 0, 2, 6, 1), C("drive1.temp", 0, 3, 6, 1),
+                C("drive2.read", 0, 4, 6, 1), C("drive2.write", 0, 5, 6, 1), C("drive2.temp", 0, 6, 6, 1), C("temp.board", 0, 7, 6, 1),
+                .. RingColumn(6, "cpu.load", "ram.used", ["cpu.power", "temp.cpu", "temp.tctl", "cpu.clock", "fan.aio", "fan.cpu"]),
+                .. RingColumn(14, "gpu1.load", "gpu1.vram", ["gpu1.power", "gpu1.temp", "gpu1.clock", "gpu1.memtemp", "gpu1.fan", "gpu1.limit"]),
+                .. RingColumn(22, "gpu2.load", "gpu2.vram", ["gpu2.power", "gpu2.temp", "gpu2.clock", "gpu2.memtemp", "gpu2.fan", "gpu2.limit"]),
+                C("temp.vrm", 0, 8, 5, 1), C("temp.ccd1", 5, 8, 5, 1), C("temp.ccd2", 10, 8, 5, 1),
+                C("fan.cpuopt", 15, 8, 5, 1), C("fan.chassis3", 20, 8, 5, 1), C("fan.chassis5", 25, 8, 5, 1),
+            ], CanvasGeometry.For(CellSize.ExtraSmall, null).Grid.Columns, CanvasGeometry.For(CellSize.ExtraSmall, null).Grid.Rows, CellSize.ExtraSmall,
+            [
+                new GridLine(true, 1, 0, 30), new GridLine(true, 8, 0, 30),
+                new GridLine(false, 6, 1, 7), new GridLine(false, 14, 1, 7), new GridLine(false, 22, 1, 7),
+            ])),
     ];
+
+    /// <summary>
+    /// A column 8 cells wide from <paramref name="col"/>, rows 1–7: a load ring (maximum shown) and a memory ring (total
+    /// shown), 4×4 each, then <paramref name="lines"/> two to a row, 4×1 each (maximum shown but on clocks and power limits).
+    /// </summary>
+    static IEnumerable<GridCard> RingColumn(int col, string load, string memory, string[] lines)
+    {
+        yield return C(load, col, 1, 4, 4) with { Gauge = GaugeShape.Ring, ShowMax = true };
+        yield return C(memory, col + 4, 1, 4, 4) with { Gauge = GaugeShape.Ring, ShowTotal = true };
+        for (int k = 0; k < lines.Length; k++)
+            yield return C(lines[k], col + k % 2 * 4, 5 + k / 2, 4, 1) with { ShowMax = !lines[k].EndsWith(".clock") && !lines[k].EndsWith(".limit") };
+    }
 }

@@ -1,4 +1,6 @@
 using System.IO;
+using System.Text.Json;
+using System.Windows.Media;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Documents;
@@ -599,7 +601,7 @@ public sealed class LayoutEditingTests : IDisposable
         var w = Open();
         // Background: the panel menu, grouped: lock and undo, Layout, Display, Screen, then the app.
         Assert.Equal(["Lock panel", "Undo", "Redo", "Layout", "Display", "Screen", "Restart panel", "Restart sensor service", "Reset panel", "Close panel"], Headers(CanvasMenu(w)));
-        Assert.Equal(["Default layout", "Blank canvas", "Layout presets", "My layouts", "Fill empty space with", "Flip layout", "Cell size", "Margin"], Headers(Item(CanvasMenu(w), "Layout")));
+        Assert.Equal(["Default layout", "Blank canvas", "Layout presets", "My layouts", "Create overview from zone", "My overviews", "Fill empty space with", "Flip layout", "Cell size", "Margin"], Headers(Item(CanvasMenu(w), "Layout")));
         Assert.Equal(["Brightness", "Temperatures in °F", "Network in Mbit/s", "24-hour clock", "Show peak markers", "Show edit outlines"], Headers(Item(CanvasMenu(w), "Display")));
         Assert.Equal(["Move to monitor", "Identify monitors", "Rotate screen", "Turn panel left on portrait screens"], Headers(Item(CanvasMenu(w), "Screen")));
 
@@ -1577,4 +1579,191 @@ public sealed class LayoutEditingTests : IDisposable
 
     /// <summary>Applies an edit to the window's canvas the way its menus do (through the same undoable path).</summary>
     static void EditGridFor(MainWindow w, Func<CardGrid, CardGrid> edit) => w.EditFromTest(edit);
+
+    // --- custom overviews: the zone tool, My overviews, zone overview cards ---
+
+    /// <summary>A GPU 1 load card (2×2) at column 4, row 1 and a GPU 1 fan card (2×1) beside it, on the blank canvas.</summary>
+    static MainWindow WithCoolingCards(MainWindow w)
+    {
+        w.EditFromTest(g => g with { Cards = [new("gpu1.load", 4, 1, 2, 2), new("gpu1.fan", 6, 1, 2, 1)] });
+        Refresh(w);
+        return w;
+    }
+
+    sealed class TestSource : PresentationSource
+    {
+        protected override CompositionTarget GetCompositionTargetCore() => null!;
+        public override Visual RootVisual { get; set; } = null!;
+        public override bool IsDisposed => false;
+    }
+
+    static void PressEscape(UIElement on) =>
+        on.RaiseEvent(new System.Windows.Input.KeyEventArgs(System.Windows.Input.Keyboard.PrimaryDevice, new TestSource(), 0, System.Windows.Input.Key.Escape)
+        { RoutedEvent = System.Windows.Input.Keyboard.KeyDownEvent });
+
+    [Fact]
+    public void The_zone_tool_reports_the_traced_cells_snapped_and_clamped() => TestUi.Run(() =>
+    {
+        var w = Open();
+        (int, int, int, int)? reported = null;
+        w.Panel.BeginZoneMode(c => reported = c);
+        Assert.True(w.Panel.InZoneMode);
+        w.Panel.ZoneDragFrom(7, 3);
+        w.Panel.ZoneDragTo(2, 1);                         // dragged up and left: the rectangle is the same
+        Assert.Equal((2, 1, 6, 3), w.Panel.ZoneCells);
+        w.Panel.ZoneDragTo(2, 99);                        // past the bottom edge: clamped to the last row
+        Assert.Equal((2, 3, 6, w.Panel.Grid.Rows - 3), w.Panel.ZoneCells);
+        w.Panel.ZoneDragTo(2, 1);
+        w.Panel.DropZone();
+        Assert.Equal((2, 1, 6, 3), reported);
+        Assert.False(w.Panel.InZoneMode);
+    });
+
+    [Fact]
+    public void Escape_or_locking_cancels_the_zone_tool_and_changes_nothing() => TestUi.Run(() =>
+    {
+        var w = WithCoolingCards(Open());
+        var before = JsonSerializer.Serialize(w.Panel.Grid);
+        w.NamePrompt = (_, _, _) => throw new Xunit.Sdk.XunitException("no name asked after a cancel");
+        Click(Item(CanvasMenu(w), "Create overview from zone"));
+        Assert.True(w.Panel.InZoneMode);
+        w.Panel.ZoneDragFrom(4, 1);
+        w.Panel.ZoneDragTo(7, 2);
+        PressEscape(w);
+        Assert.False(w.Panel.InZoneMode);
+        w.Panel.DropZone();                               // a release after the cancel reports nothing
+        Assert.Equal(before, JsonSerializer.Serialize(w.Panel.Grid));
+
+        Click(Item(CanvasMenu(w), "Create overview from zone"));
+        LockItem(w).IsChecked = true;
+        Assert.False(w.Panel.InZoneMode);
+        Assert.False(w.MenuItemNamed("Create overview from zone").IsEnabled);   // disabled while locked
+    });
+
+    [Fact]
+    public void Create_overview_from_zone_saves_it_and_groups_the_cards_in_one_undo_step() => TestUi.Run(() =>
+    {
+        var w = WithCoolingCards(Open());
+        string? suggested = null;
+        w.NamePrompt = (_, initial, validate) =>
+        {
+            suggested = initial;
+            Assert.Null(validate("GPU 1 cooling"));
+            Assert.NotNull(validate("  "));
+            return "GPU 1 cooling";
+        };
+        Click(Item(CanvasMenu(w), "Create overview from zone"));
+        w.Panel.ZoneDragFrom(5, 1);                       // only part of the load card, and the fan card
+        w.Panel.ZoneDragTo(6, 1);
+        w.Panel.DropZone();
+        Refresh(w);
+
+        Assert.Equal("Overview 1", suggested);
+        var zone = Assert.Single(w.Panel.Cards);
+        Assert.True(zone.IsZone);
+        Assert.Equal((4, 1, 4, 2), (zone.Card.Col, zone.Card.Row, zone.Card.W, zone.Card.H));
+        Assert.Equal("GPU 1 cooling", zone.Card.Name);
+        var saved = Assert.Single(PanelSettings.Load(FilePath).Overviews!);    // saved at once, not at the next lock
+        Assert.Equal("GPU 1 cooling", saved.Name);
+        Assert.Equal(["gpu1.load", "gpu1.fan"], saved.Cards.Select(c => c.Content));
+
+        Assert.True(w.Undo());
+        Refresh(w);
+        Assert.Equal(["gpu1.load", "gpu1.fan"], w.Panel.Cards.Select(c => c.Card.Content));
+        Assert.Single(PanelSettings.Load(FilePath).Overviews!);                // Undo keeps the saved overview
+    });
+
+    [Fact]
+    public void A_zone_over_free_cells_or_a_cancelled_name_creates_nothing() => TestUi.Run(() =>
+    {
+        var w = WithCoolingCards(Open());
+        var before = JsonSerializer.Serialize(w.Panel.Grid);
+        w.NamePrompt = (_, _, _) => throw new Xunit.Sdk.XunitException("no name asked for an empty zone");
+        Click(Item(CanvasMenu(w), "Create overview from zone"));
+        w.Panel.ZoneDragFrom(0, 0);
+        w.Panel.ZoneDragTo(2, 3);
+        w.Panel.DropZone();
+        Assert.Equal(before, JsonSerializer.Serialize(w.Panel.Grid));
+
+        w.NamePrompt = (_, _, _) => null;                 // Cancel in the name dialog
+        Click(Item(CanvasMenu(w), "Create overview from zone"));
+        w.Panel.ZoneDragFrom(4, 1);
+        w.Panel.DropZone();
+        Assert.Equal(before, JsonSerializer.Serialize(w.Panel.Grid));
+        Assert.Null(PanelSettings.Load(FilePath).Overviews);
+    });
+
+    [Fact]
+    public void A_saved_overview_is_placed_from_a_free_cells_menu() => TestUi.Run(() =>
+    {
+        var w = WithCoolingCards(Open());
+        Assert.False(Item(Item(CanvasMenu(w, CellAt(w, 0, 0)), CardCatalog.ZoneGroup), "(none)").IsEnabled);
+        Assert.True(w.CreateOverview((4, 1, 4, 1), "GPU 1 cooling"));
+        Refresh(w);
+
+        Click(Item(Item(CanvasMenu(w, CellAt(w, 10, 2)), CardCatalog.ZoneGroup), "GPU 1 cooling"));
+        Refresh(w);
+        var copies = w.Panel.Cards.Where(c => c.IsZone).ToList();
+        Assert.Equal(2, copies.Count);
+        Assert.Equal((10, 2, 4, 2), (copies[1].Card.Col, copies[1].Card.Row, copies[1].Card.W, copies[1].Card.H));
+        Assert.Equal(["gpu1.load", "gpu1.fan"], copies[1].ZoneViews.Select(v => v.Card.Content));
+
+        // no room: the last column has 1 free column, the overview needs 4
+        var before = JsonSerializer.Serialize(w.Panel.Grid);
+        Click(Item(Item(CanvasMenu(w, CellAt(w, w.Panel.Grid.Columns - 1, 0)), CardCatalog.ZoneGroup), "GPU 1 cooling"));
+        Assert.Equal(before, JsonSerializer.Serialize(w.Panel.Grid));
+    });
+
+    [Fact]
+    public void My_overviews_are_renamed_and_deleted_also_while_locked_and_copies_stay() => TestUi.Run(() =>
+    {
+        var w = WithCoolingCards(Open());
+        Assert.False(Item(w.MenuItemNamed("My overviews"), "(none)").IsEnabled);
+        Assert.True(w.CreateOverview((4, 1, 4, 1), "Overview 1"));
+        Assert.True(w.PlaceOverview(PanelSettings.Load(FilePath).Overviews![0], 10, 2));
+        LockItem(w).IsChecked = true;
+        var placed = JsonSerializer.Serialize(w.Panel.Grid);
+
+        var entry = Item(w.MenuItemNamed("My overviews"), "Overview 1");
+        Assert.True(Item(entry, "Rename…").IsEnabled && Item(entry, "Delete").IsEnabled);
+        w.NamePrompt = (_, initial, validate) =>
+        {
+            Assert.Equal("Overview 1", initial);
+            Assert.Null(validate("Overview 1"));          // its own name is not a duplicate
+            return "Thermals strip";
+        };
+        Click(Item(entry, "Rename…"));
+        Assert.Equal(["Thermals strip"], PanelSettings.Load(FilePath).Overviews!.Select(o => o.Name));
+        Assert.Equal(["Thermals strip"], Headers(w.MenuItemNamed("My overviews")));
+
+        Click(Item(Item(w.MenuItemNamed("My overviews"), "Thermals strip"), "Delete"));
+        Assert.Null(PanelSettings.Load(FilePath).Overviews);
+        Assert.Equal(placed, JsonSerializer.Serialize(w.Panel.Grid));   // the copies on the canvas are unchanged
+    });
+
+    [Fact]
+    public void A_zone_card_has_its_own_menu_and_ungroups_in_one_step() => TestUi.Run(() =>
+    {
+        var w = WithCoolingCards(Open());
+        Assert.True(w.CreateOverview((4, 1, 4, 1), "GPU 1 cooling"));
+        Refresh(w);
+        var zone = w.Panel.Cards.Single();
+        var menu = w.TargetMenuFor(zone.ZoneViews[0])!;   // a click on one of its cards is a click on the zone card
+        Assert.Equal(["GPU 1 cooling", "Rename…", "Plain (no background)", "Duplicate", "Ungroup", "Remove", "Panel menu…"], Headers(menu));
+
+        w.NamePrompt = (_, _, _) => "Cooling";
+        Click(Item(menu, "Rename…"));
+        Refresh(w);
+        Assert.Equal("Cooling", w.Panel.Cards.Single().Card.Name);
+        Assert.Equal(["GPU 1 cooling"], PanelSettings.Load(FilePath).Overviews!.Select(o => o.Name));   // the saved overview keeps its name
+
+        Click(Item(w.TargetMenuFor(w.Panel.Cards.Single())!, "Ungroup"));
+        Refresh(w);
+        Assert.Equal(["gpu1.load", "gpu1.fan"], w.Panel.Cards.Select(c => c.Card.Content));
+        Assert.Equal((4, 1), (w.Panel.Cards.First().Card.Col, w.Panel.Cards.First().Card.Row));
+        Assert.Equal((6, 1), (w.Panel.Cards.Last().Card.Col, w.Panel.Cards.Last().Card.Row));
+        Assert.True(w.Undo());
+        Refresh(w);
+        Assert.True(w.Panel.Cards.Single().IsZone);
+    });
 }

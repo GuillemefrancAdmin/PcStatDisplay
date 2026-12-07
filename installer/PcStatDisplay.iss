@@ -190,9 +190,31 @@ end;
 
 { --- Install steps --- }
 
-function PrepareToInstall(var NeedsRestart: Boolean): String;
+{ --- Stop the running parts before their files are replaced --- }
+
+procedure StopRunningParts();
 var
+  Command: String;
   Rc: Integer;
+begin
+  // Clear the failure actions first: a service killed by force must not be restarted by Windows while setup
+  // replaces its files, and a leftover failure counter can block the next start.
+  // Stop-Service waits for the service's OnStop; a hung service does not answer it, so Windows kills it after its
+  // 60 second timeout. Anything still alive after that is killed outright, and setup waits for the processes to
+  // disappear before it copies a single file - otherwise a hung process keeps the .dll locked and the copy fails
+  // halfway through the upgrade.
+  Command := 'sc.exe control {#ServiceName} ClearFailActions; sc.exe control {#ServiceName} ResetFailCount; ' +
+    'sc.exe change {#ServiceName} start= delayed; ' +
+    'Stop-Service {#ServiceName} -Force -ErrorAction SilentlyContinue; ' +
+    'Get-Process PcStatDisplay, PcStatDisplay.Service -ErrorAction SilentlyContinue | Stop-Process -Force; ' +
+    'for ($i = 0; $i -lt 30; $i++) { if (-not (Get-Process PcStatDisplay, PcStatDisplay.Service -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Seconds 1 }';
+  if not Exec(PowerShell(), '-NoProfile -ExecutionPolicy Bypass -Command "' + Command + '"', '', SW_HIDE, ewWaitUntilTerminated, Rc) then
+    Log('Stop: could not run PowerShell: ' + SysErrorMessage(Rc))
+  else if Rc <> 0 then
+    Log('Stop: PowerShell exited with ' + IntToStr(Rc) + '.');
+end;
+
+function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   Result := '';
   // 1. .NET first: if it can't be installed, abort before anything on the computer changes.
@@ -218,9 +240,8 @@ begin
     InstallPawnIO();
 
   // 3. Stop the service and close every panel so their files can be replaced (upgrade, or a developer install).
-  Exec(PowerShell(), '-NoProfile -Command "Stop-Service {#ServiceName} -Force -ErrorAction SilentlyContinue; ' +
-       'Get-Process PcStatDisplay, PcStatDisplay.Service -ErrorAction SilentlyContinue | Stop-Process -Force"',
-       '', SW_HIDE, ewWaitUntilTerminated, Rc);
+  //    Waits for the processes to be gone; see StopRunningParts.
+  StopRunningParts();
 end;
 
 procedure RegisterService();

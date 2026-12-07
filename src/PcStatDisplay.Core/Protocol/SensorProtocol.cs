@@ -23,7 +23,7 @@ public abstract record EnvelopeResult
 public static class SensorProtocol
 {
     /// <summary>Bump when the snapshot shape changes; the panel refuses other versions instead of misreading them.</summary>
-    public const int Version = 1;
+    public const int Version = 2;   // v2: clock frequency (GHz), per-core CPU load and CCD1/CCD2 temperatures added
 
     /// <summary>Local named pipe (\.\pipe\PcStatDisplay.Sensors).</summary>
     public const string PipeName = "PcStatDisplay.Sensors";

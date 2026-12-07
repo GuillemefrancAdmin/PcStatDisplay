@@ -61,6 +61,25 @@ public sealed record SavedLayout(CardGrid Grid, string CellSize, DateTime Saved,
     }
 }
 
+/// <summary>
+/// A custom overview the user saved (Canvas ▸ Create overview from zone): its name, the cells it was made on
+/// (<see cref="CellSizes.Key"/>), its size in cells, its cards at cells relative to its top-left corner (content,
+/// readings, labels and styles), and when it was saved. Placed on the canvas as an independent zone overview card.
+/// </summary>
+public sealed record SavedOverview(string Name, string CellSize, int W, int H, IReadOnlyList<GridCard> Cards, DateTime Saved)
+{
+    /// <summary>The cell size it was made on (Medium if unknown).</summary>
+    [JsonIgnore]
+    public CellSize Cells => CellSizes.TryParse(CellSize, out var s) ? s : Layout.CellSize.Medium;
+
+    /// <summary>A zone overview card holding a copy of the cards, at the top-left cell.</summary>
+    public GridCard ToCard() => new(CardCatalog.ZoneId, 0, 0, W, H, Inner: Cards.ToList()) { Name = Name, CellSize = Cells };
+
+    /// <summary>The definition of zone card <paramref name="zone"/>, made on <paramref name="size"/> cells, named <paramref name="name"/>.</summary>
+    public static SavedOverview From(GridCard zone, CellSize size, string name, DateTime saved) =>
+        new(name, size.Key(), zone.W, zone.H, zone.Inner?.ToList() ?? [], saved);
+}
+
 /// <summary>Top-left corner of a dragged panel, in physical pixels.</summary>
 public sealed record SavedPoint(int X, int Y);
 
@@ -85,12 +104,54 @@ public sealed record SavedPoint(int X, int Y);
 /// <param name="Brightness">The panel's brightness in % (100, 75, 50 or 25; anything else counts as 100); saved at once.</param>
 /// <param name="HideOutlines">Don't draw the dashed edit outlines while unlocked (around head stats and free cells); saved at once.</param>
 /// <param name="Layouts">The user's saved layouts, one per slot of Canvas ▸ My layouts (null: empty slot); saved at once.</param>
+/// <param name="Overviews">The user's custom overviews (Canvas ▸ Create overview from zone, My overviews), in the order
+/// they were saved; null: none. Saved at once.</param>
 public sealed record PanelSettings(bool Locked = false, SavedMonitor? Monitor = null, SavedPoint? Position = null,
     bool PortraitTurnLeft = false, IReadOnlyList<SavedOrientation>? Orientations = null, CardGrid? Grid = null, PanelBars? Bars = null,
     string? CellSize = null, bool Fahrenheit = false, bool HidePeaks = false, bool Clock24h = false,
     IReadOnlyList<SavedLayout?>? Layouts = null, int Brightness = 100, bool NetMegabits = false, int? Margin = null,
-    bool HideOutlines = false)
+    bool HideOutlines = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] IReadOnlyList<SavedOverview>? Overviews = null)
 {
+    // --- custom overviews ---
+
+    /// <summary>Why <paramref name="name"/> can't name a custom overview (empty, or another one's name, case ignored,
+    /// <paramref name="except"/> aside), or null when it can.</summary>
+    public string? OverviewNameError(string? name, string? except = null)
+    {
+        string n = name?.Trim() ?? "";
+        if (n.Length == 0) return "Enter a name.";
+        return (Overviews ?? []).Any(o => string.Equals(o.Name, n, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(o.Name, except, StringComparison.OrdinalIgnoreCase))
+            ? $"An overview named \"{n}\" already exists." : null;
+    }
+
+    /// <summary>The name suggested for a new custom overview: "Overview N", the first number not used yet.</summary>
+    public string NextOverviewName()
+    {
+        for (int n = 1; ; n++)
+            if (OverviewNameError($"Overview {n}") is null) return $"Overview {n}";
+    }
+
+    /// <summary>The custom overview named <paramref name="name"/> (case ignored), or null.</summary>
+    public SavedOverview? OverviewNamed(string name) =>
+        (Overviews ?? []).FirstOrDefault(o => string.Equals(o.Name, name, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The settings with <paramref name="overview"/> added (its name trimmed); null if the name is refused.</summary>
+    public PanelSettings? WithOverview(SavedOverview overview) =>
+        OverviewNameError(overview.Name) is null
+            ? this with { Overviews = [.. Overviews ?? [], overview with { Name = overview.Name.Trim() }] } : null;
+
+    /// <summary>The settings with custom overview <paramref name="name"/> renamed; null if it doesn't exist or the new name is refused.</summary>
+    public PanelSettings? RenameOverview(string name, string newName) =>
+        OverviewNamed(name) is { } o && OverviewNameError(newName, except: o.Name) is null
+            ? this with { Overviews = Overviews!.Select(x => ReferenceEquals(x, o) ? x with { Name = newName.Trim() } : x).ToList() } : null;
+
+    /// <summary>The settings without custom overview <paramref name="name"/> (unchanged if there is none).</summary>
+    public PanelSettings DeleteOverview(string name) =>
+        OverviewNamed(name) is { } o
+            ? this with { Overviews = Overviews!.Count == 1 ? null : Overviews.Where(x => !ReferenceEquals(x, o)).ToList() } : this;
+
     /// <summary>The saved cell size: Medium when none is saved or the value is unknown (logged at load).</summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public CellSize Cells => CellSizes.TryParse(CellSize, out var size) ? size : Layout.CellSize.Medium;

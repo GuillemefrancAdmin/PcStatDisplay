@@ -15,11 +15,11 @@ public class LayoutPresetTests
     static LayoutPreset Preset(string id) => LayoutPresets.All.Single(p => p.Id == id);
 
     [Fact]
-    public void There_are_eleven_presets_in_order_with_unique_ids_and_names()
+    public void There_are_thirteen_presets_in_order_with_unique_ids_and_names()
     {
-        Assert.Equal(["Gaming", "Streaming", "AI server", "Rendering", "Overclocking", "Thermals", "Storage", "Downloads", "Desk clock", "Dashboard", "Local AI"],
+        Assert.Equal(["Gaming", "Streaming", "AI server", "Rendering", "Overclocking", "Thermals", "Storage", "Downloads", "Desk clock", "Dashboard", "Local AI", "Full stats", "Workstation"],
             LayoutPresets.All.Select(p => p.Name));
-        Assert.Equal(11, LayoutPresets.All.Select(p => p.Id).Distinct().Count());
+        Assert.Equal(13, LayoutPresets.All.Select(p => p.Id).Distinct().Count());
         Assert.All(LayoutPresets.All, p => Assert.False(string.IsNullOrWhiteSpace(p.Tooltip)));
     }
 
@@ -68,7 +68,10 @@ public class LayoutPresetTests
             Assert.Equal((g.Columns, g.Rows, size), (grid.Columns, grid.Rows, grid.CellSize));
             Assert.NotEmpty(grid.Cards);
             if (p.IsNative)   // a native preset's separators: kept where they still fit between the converted cards
-                Assert.InRange(grid.Cards.Count(c => c.IsSeparator), size == p.Grid.CellSize ? p.Grid.Cards.Count(c => c.IsSeparator) : 1, p.Grid.Cards.Count(c => c.IsSeparator));
+                {
+                int separators = p.Grid.Cards.Count(c => c.IsSeparator);   // Full stats has none
+                Assert.InRange(grid.Cards.Count(c => c.IsSeparator), size == p.Grid.CellSize ? separators : Math.Min(1, separators), separators);
+            }
             else
                 Assert.Equal((p.Bars.Header ? 1 : 0) + (p.Bars.Footer ? 1 : 0) + (p.Bars.Side != SideBar.None ? 1 : 0), grid.Cards.Count(c => c.IsSeparator));
             for (int i = 0; i < grid.Cards.Count; i++)
@@ -81,5 +84,47 @@ public class LayoutPresetTests
             }
             Assert.Equal(grid.Cards, grid.WithBounds(g).Cards);   // nothing left to shrink or drop
         }
+    }
+
+    [Fact]
+    public void Full_stats_shows_every_reading_but_the_cores_once_on_every_cell()
+    {
+        var p = Preset("full-stats");
+        Assert.True(p.IsNative);
+        Assert.Equal((CellSize.ExtraSmall, 30, 9), (p.Grid.CellSize, p.Grid.Columns, p.Grid.Rows));
+        Assert.Empty(p.Grid.FreeCells());
+        Assert.DoesNotContain(p.Grid.Cards, c => c.IsSeparator);
+
+        // what the cards show: their own reading, the readings placed in them, and the overviews' head stats
+        var shown = new List<string>();
+        foreach (var c in p.Grid.Cards)
+        {
+            if (SensorCatalog.IsKnown(c.Content)) shown.Add(c.Content);
+            shown.AddRange((c.Inner ?? []).Select(r => r.Content));
+            if (CardCatalog.Find(c.Content) is { Kind: CardKind.Cpu or CardKind.Gpu1 or CardKind.Gpu2 } o)
+            {
+                var variant = o.VariantFor(c.W, c.H, p.Grid.CellSize).Name;
+                shown.Add(o.Kind switch { CardKind.Cpu => "cpu.load", CardKind.Gpu1 => "gpu1.load", _ => "gpu2.load" });
+                shown.AddRange(GridCard.ShownHeadStats(o.Kind, variant).Select(i => c.HeadAt(i)!));
+            }
+        }
+        Assert.Equal(shown.Count, shown.Distinct().Count());   // each once
+        var expected = SensorCatalog.All.Select(d => d.Id).Where(id => !id.StartsWith("cpu.core")).Order();
+        Assert.Equal(expected, shown.Order());
+        // Tctl, Board and VRM inside the CPU card
+        var cpu = p.Grid.Cards.Single(c => c.Content == "overview.cpu");
+        Assert.Superset(new HashSet<string> { "temp.tctl", "temp.board", "temp.vrm" }, cpu.Inner!.Select(r => r.Content).ToHashSet());
+    }
+
+    [Fact]
+    public void Workstation_uses_every_cell_on_extra_small_with_rings_for_cpu_and_both_gpus()
+    {
+        var p = LayoutPresets.All.Single(x => x.Id == "workstation");
+        var grid = p.On(CellSize.ExtraSmall);
+        Assert.Empty(grid.FreeCells());
+        Assert.Equal(grid.Cards.Count, grid.Cards.Select(c => c.Content).Distinct().Count());   // each reading once
+        foreach (var ring in new[] { "cpu.load", "ram.used", "gpu1.load", "gpu1.vram", "gpu2.load", "gpu2.vram" })
+            Assert.Equal(GaugeShape.Ring, grid.Cards.Single(c => c.Content == ring).Gauge);
+        Assert.Equal(5, grid.Lines!.Count);
     }
 }

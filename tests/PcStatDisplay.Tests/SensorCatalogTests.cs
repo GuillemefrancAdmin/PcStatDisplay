@@ -70,6 +70,23 @@ public class SensorCatalogTests
             Check("Drive1." + p.Name, new PanelSnapshot { Drive1 = r });
             Check("Drive2." + p.Name, new PanelSnapshot { Drive2 = r });
         }
+        for (int n = 1; n <= SensorCatalog.CoreCount; n++)   // each core: a list entry, not a property
+        {
+            var loads = new double?[SensorCatalog.CoreCount];
+            loads[n - 1] = Sentinel;
+            var s = new PanelSnapshot { CpuCoreLoads = loads };
+            if (SensorCatalog.All.Count(d => d.Value?.Invoke(s) == Sentinel) != 1) missing.Add($"core {n} (exactly one card)");
+        }
         Assert.True(missing.Count == 0, "No card for: " + string.Join(", ", missing));
+    }
+
+    [Fact]
+    public void Clocks_show_GHz_with_two_decimals_and_cores_are_loads()
+    {
+        Assert.All(new[] { "cpu.clock", "gpu1.clock", "gpu2.clock" }, id =>
+            Assert.Equal(("Clocks", " GHz", 2), (SensorCatalog.Find(id)!.Group, SensorCatalog.Find(id)!.Unit, SensorCatalog.Find(id)!.Decimals)));
+        Assert.Equal(SensorCatalog.CoreCount, SensorCatalog.All.Count(d => d.Id.StartsWith("cpu.core")));
+        Assert.All(SensorCatalog.All.Where(d => d.Id.StartsWith("cpu.core")), d => Assert.Equal(("Load", "%"), (d.Group, d.Unit)));
+        Assert.Equal(95, SensorCatalog.Find("temp.ccd1")!.Max);
     }
 }

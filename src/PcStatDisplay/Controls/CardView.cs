@@ -38,10 +38,14 @@ public class CardView : Canvas
     public IReadOnlyList<CardView> InnerViews { get; } = [];
     /// <summary>A separator's readings (relative to it), in <see cref="GridCard.Inner"/> order; empty for other contents.</summary>
     public IReadOnlyList<Rect> ReadingRects { get; } = [];
+    /// <summary>A zone card's cards, each drawn as a card at its cells (relative to the zone), in <see cref="GridCard.Inner"/>
+    /// order; empty for other contents. They take no mouse input: a click anywhere in the zone is on the zone card.</summary>
+    public IReadOnlyList<CardView> ZoneViews { get; } = [];
     /// <summary>The grid the card is laid out on.</summary>
     public GridGeometry Geometry { get; }
 
     public bool IsOverview => Content.Kind is CardKind.Cpu or CardKind.Gpu1 or CardKind.Gpu2;
+    public bool IsZone => Content.Kind == CardKind.Zone;
 
     public CardView(Layout.GridCard card, int index, GridGeometry geometry, bool locked = true)
     {
@@ -67,7 +71,7 @@ public class CardView : Canvas
             return;
         }
         bool small = card.W == 1 && card.H == 1;
-        var accent = Content.Kind is CardKind.Reading or CardKind.Group or CardKind.DriveOverview ? Content.Accent : CardVisuals.Accent(Content.Kind);
+        var accent = Content.Kind is CardKind.Reading or CardKind.Group or CardKind.DriveOverview or CardKind.Zone ? Content.Accent : CardVisuals.Accent(Content.Kind);
 
         // A plain card keeps its outline box (transparent: it still takes clicks and drags) but draws no background,
         // border or tint.
@@ -83,6 +87,14 @@ public class CardView : Canvas
                 Width = rect.Width, Height = Math.Min(rect.Height * 0.6, 140), RadiusX = 14, RadiusY = 14,
                 Opacity = small ? 0.16 : 0.13, IsHitTestVisible = false, Fill = new LinearGradientBrush(accent, Palette.Card, 90),
             });
+
+        if (IsZone)
+        {
+            Scale = 1;
+            if (!string.IsNullOrEmpty(card.Name)) ToolTip = card.Name;
+            ZoneViews = AddZone(card, geometry);
+            return;
+        }
 
         // An overview bigger than its head keeps the head at design size in its own cells, the rest is its free area;
         // every other card uses its whole rectangle and scales its variant.
@@ -167,6 +179,27 @@ public class CardView : Canvas
                 CardVisuals.Add(this, new FreeCell { Width = cell.Width, Height = cell.Height, Tag = new CanvasTarget.InnerCell(Index, i, j) }, cell.X, cell.Y);
             }
         return (cells, views);
+    }
+
+    /// <summary>
+    /// A zone card's cards: each one a locked card (no free-cell placeholders) at its cells in the zone. They don't take
+    /// the mouse, so a right-click or a drag anywhere in the zone hits the zone card itself (its <see cref="CanvasTarget.Card"/>).
+    /// </summary>
+    List<CardView> AddZone(Layout.GridCard card, GridGeometry geometry)
+    {
+        var views = new List<CardView>();
+        foreach (var c in card.Inner ?? [])
+        {
+            if (c.IsZone || CardCatalog.Find(c.Content) is null) continue;
+            var view = new CardView(c with { Col = 0, Row = 0 }, Index, geometry, locked: true)
+            {
+                Tag = new CanvasTarget.Card(Index), IsHitTestVisible = false,
+            };
+            var at = geometry.CellInCard(c.Col, c.Row);
+            CardVisuals.Add(this, view, at.X, at.Y);
+            views.Add(view);
+        }
+        return views;
     }
 
     /// <summary>

@@ -23,6 +23,8 @@ public partial class PanelView : UserControl
     {
         InitializeComponent();
         Apply(CardGrid.Default, locked: true);
+        // the button-up of the right click that cancelled the zone tool opens no menu
+        PreviewMouseRightButtonUp += (_, e) => { if (_swallowRightUp) { _swallowRightUp = false; e.Handled = true; } };
     }
 
     public CardGrid Grid { get; private set; } = CardGrid.Default;
@@ -88,7 +90,7 @@ public partial class PanelView : UserControl
                 card.KeyDown += (_, e) => { if (e.Key == Key.Escape) { EndDrag(); e.Handled = true; } };
             }
             Place(card, g.Rect(grid.Cards[i]));
-            if (locked) continue;
+            if (locked || card.IsZone) continue;   // a zone card is never resized: it is as big as its cards
             // the placed readings' grips first: the card's own grips stay on top along its outer edges
             var inner = InnerGeometry(card);
             if (card.Card.IsSeparator)
@@ -102,8 +104,125 @@ public partial class PanelView : UserControl
         }
         var lines = grid.Lines ?? [];
         for (int i = 0; i < lines.Count; i++) AddLine(i, lines[i], locked);
+        if (locked) CancelZoneMode();   // locking ends the zone tool
+        else if (_onZone is not null) AddZoneCatcher();
         CardsHost.Children.Add(_preview);
     }
+
+    // --- the zone tool: trace a rectangle of cells (unlocked) ---
+
+    Action<(int Col, int Row, int W, int H)>? _onZone;
+    Rectangle? _zoneCatcher;
+    bool _swallowRightUp;
+    (int Col, int Row)? _zoneStart;
+    (int Col, int Row, int W, int H)? _zoneCells;
+
+    /// <summary>True while the zone tool is on (see <see cref="BeginZoneMode"/>).</summary>
+    public bool InZoneMode => _onZone is not null;
+
+    /// <summary>The traced cells while the zone tool is dragging (null otherwise); for tests.</summary>
+    internal (int Col, int Row, int W, int H)? ZoneCells => _zoneCells;
+
+    /// <summary>
+    /// Turns the zone tool on (unlocked only): a cross cursor over the whole grid, and a press-drag traces a rectangle
+    /// snapped to the cells, previewed grown to the whole cards it touches (<see cref="CardGrid.ZoneFor"/>). On release
+    /// the traced cells are reported to <paramref name="onZone"/> and the tool ends; Escape, a right click or locking
+    /// ends it with nothing reported.
+    /// </summary>
+    public void BeginZoneMode(Action<(int Col, int Row, int W, int H)> onZone)
+    {
+        if (Locked) return;
+        CancelZoneMode();
+        _onZone = onZone;
+        AddZoneCatcher();
+    }
+
+    /// <summary>Ends the zone tool without reporting anything.</summary>
+    public void CancelZoneMode()
+    {
+        _onZone = null;
+        _zoneStart = null;
+        _zoneCells = null;
+        _preview.Visibility = Visibility.Collapsed;
+        if (_zoneCatcher is not null)
+        {
+            if (_zoneCatcher.IsMouseCaptured) _zoneCatcher.ReleaseMouseCapture();
+            CardsHost.Children.Remove(_zoneCatcher);
+            _zoneCatcher = null;
+        }
+    }
+
+    void AddZoneCatcher()
+    {
+        if (_zoneCatcher is not null) CardsHost.Children.Remove(_zoneCatcher);
+        var catcher = new Rectangle
+        {
+            Width = CanvasGeometry.SurfaceW, Height = CanvasGeometry.SurfaceH, Fill = Brushes.Transparent,
+            Cursor = Cursors.Cross, Focusable = true,
+        };
+        catcher.MouseLeftButtonDown += (_, e) =>
+        {
+            e.Handled = true;   // the window would otherwise move the panel
+            var cell = Geometry.Grid.CellAt(e.GetPosition(CardsHost));
+            ZoneDragFrom(cell.Col, cell.Row);
+            catcher.Focus();
+            catcher.CaptureMouse();
+        };
+        catcher.MouseMove += (_, e) =>
+        {
+            if (_zoneStart is null || e.LeftButton != MouseButtonState.Pressed) return;
+            var cell = Geometry.Grid.CellAt(e.GetPosition(CardsHost));
+            ZoneDragTo(cell.Col, cell.Row);
+        };
+        catcher.MouseLeftButtonUp += (_, e) => { if (_zoneStart is null) return; e.Handled = true; DropZone(); };
+        catcher.MouseRightButtonDown += (_, e) => { e.Handled = true; _swallowRightUp = true; CancelZoneMode(); };
+        catcher.KeyDown += (_, e) => { if (e.Key == Key.Escape) { CancelZoneMode(); e.Handled = true; } };
+        Canvas.SetLeft(catcher, 0);
+        Canvas.SetTop(catcher, 0);
+        // under the drag preview, over everything else
+        int at = CardsHost.Children.IndexOf(_preview);
+        if (at >= 0) CardsHost.Children.Insert(at, catcher); else CardsHost.Children.Add(catcher);
+        _zoneCatcher = catcher;
+        catcher.Focus();
+    }
+
+    /// <summary>Starts tracing a zone at a cell, as a press there would.</summary>
+    internal void ZoneDragFrom(int col, int row)
+    {
+        if (_onZone is null) return;
+        _zoneStart = Clamp(col, row);
+        ZoneDragTo(col, row);
+    }
+
+    /// <summary>Extends the traced zone to a cell: the preview shows it grown to whole cards (accent), red when it holds no card.</summary>
+    internal void ZoneDragTo(int col, int row)
+    {
+        if (_zoneStart is not { } a) return;
+        var b = Clamp(col, row);
+        var cells = (Col: Math.Min(a.Col, b.Col), Row: Math.Min(a.Row, b.Row), W: Math.Abs(a.Col - b.Col) + 1, H: Math.Abs(a.Row - b.Row) + 1);
+        _zoneCells = cells;
+        var grown = Grid.ZoneFor(cells.Col, cells.Row, cells.W, cells.H);
+        var shown = grown ?? cells;
+        var r = Geometry.Grid.Rect(shown.Col, shown.Row, shown.W, shown.H);
+        Canvas.SetLeft(_preview, r.X);
+        Canvas.SetTop(_preview, r.Y);
+        _preview.Width = r.Width;
+        _preview.Height = r.Height;
+        _preview.Stroke = new SolidColorBrush(grown is null ? Palette.Hot : Palette.Cpu);
+        _preview.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>Ends the trace: reports the traced cells and turns the zone tool off.</summary>
+    internal void DropZone()
+    {
+        var cells = _zoneCells;
+        var report = _onZone;
+        CancelZoneMode();
+        if (cells is { } c) report?.Invoke(c);
+    }
+
+    (int Col, int Row) Clamp(int col, int row) =>
+        (Math.Clamp(col, 0, Geometry.Grid.Columns - 1), Math.Clamp(row, 0, Geometry.Grid.Rows - 1));
 
     // --- lines: separators in the gaps between cells (moved and resized while unlocked) ---
 

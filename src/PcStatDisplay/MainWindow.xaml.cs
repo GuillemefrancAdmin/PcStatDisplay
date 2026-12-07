@@ -49,6 +49,10 @@ public partial class MainWindow : Window
     readonly MenuItem _presetsItem = new() { Header = "Layout presets" };
     /// <summary>Canvas ▸ My layouts: slots the user saves layouts in (saved at once) and loads them from (unlocked).</summary>
     readonly MenuItem _myLayoutsItem = new() { Header = "My layouts" };
+    /// <summary>Canvas ▸ Create overview from zone: the zone tool (unlocked), see <see cref="StartZoneTool"/>.</summary>
+    readonly MenuItem _zoneItem = new() { Header = "Create overview from zone", ToolTip = "Drag across cards to make them one overview you can place again" };
+    /// <summary>Canvas ▸ My overviews: the saved custom overviews, renamed and deleted at once (also while locked).</summary>
+    readonly MenuItem _myOverviewsItem = new() { Header = "My overviews" };
     readonly MenuItem _undoItem = new() { Header = "Undo", InputGestureText = "Ctrl+Z" };
     readonly MenuItem _redoItem = new() { Header = "Redo", InputGestureText = "Ctrl+Y" };
     /// <summary>Canvas ▸ Fill empty space with ▸ a reading group: a card for each of its readings not on the canvas yet.</summary>
@@ -100,6 +104,7 @@ public partial class MainWindow : Window
         _redoItem.Click += (_, _) => Redo();
         KeyDown += (_, e) =>
         {
+            if (e.Key == Key.Escape && Panel.InZoneMode) { Panel.CancelZoneMode(); e.Handled = true; return; }
             if (Keyboard.FocusedElement is CardView card && CardKey(card.Index, e.Key, Keyboard.Modifiers)) { e.Handled = true; return; }
             if (Keyboard.Modifiers != ModifierKeys.Control) return;
             if (e.Key == Key.Z) e.Handled = Undo();
@@ -309,6 +314,7 @@ public partial class MainWindow : Window
         // the current cell size.
         _defaultLayoutItem.Click += (_, _) => EditGrid(LayoutPresets.Default(_editGrid.CellSize, Log.Info));
         _blankItem.Click += (_, _) => EditGrid(CardGrid.Empty with { CellSize = _editGrid.CellSize });
+        _zoneItem.Click += (_, _) => StartZoneTool();
         foreach (var preset in LayoutPresets.All)
         {
             var item = new MenuItem { Header = preset.Name, ToolTip = preset.Tooltip, Tag = preset.Id };
@@ -355,7 +361,7 @@ public partial class MainWindow : Window
             item.Click += (_, _) => SetCellSize(size);
             _cellSizeItem.Items.Add(item);
         }
-        foreach (var item in new Control[] { _defaultLayoutItem, _blankItem, _presetsItem, _myLayoutsItem, new Separator(), _fillSpaceItem, _flipItem, new Separator(), _cellSizeItem, _marginItem })
+        foreach (var item in new Control[] { _defaultLayoutItem, _blankItem, _presetsItem, _myLayoutsItem, _zoneItem, _myOverviewsItem, new Separator(), _fillSpaceItem, _flipItem, new Separator(), _cellSizeItem, _marginItem })
             _layoutItem.Items.Add(item);
         foreach (var item in new Control[] { _brightnessItem, new Separator(), _fahrenheitItem, _megabitsItem, _clock24Item, _peaksItem, _outlinesItem })
             _displayItem.Items.Add(item);
@@ -490,8 +496,9 @@ public partial class MainWindow : Window
         bool editable = !_settings.Locked;
         _undoItem.IsEnabled = !_settings.Locked && _undo.Count > 0;
         _redoItem.IsEnabled = !_settings.Locked && _redo.Count > 0;
-        foreach (var m in new[] { _defaultLayoutItem, _blankItem, _presetsItem, _fillSpaceItem, _flipItem, _cellSizeItem, _marginItem })
+        foreach (var m in new[] { _defaultLayoutItem, _blankItem, _presetsItem, _zoneItem, _fillSpaceItem, _flipItem, _cellSizeItem, _marginItem })
             m.IsEnabled = editable;
+        FillMyOverviews();
         foreach (MenuItem level in _brightnessItem.Items) level.IsChecked = Math.Abs((int)level.Tag / 100.0 - _settings.BrightnessFraction) < 0.001;
         FillMyLayouts();
         _clock24Item.IsChecked = _settings.Clock24h;
@@ -616,6 +623,10 @@ public partial class MainWindow : Window
     {
         switch (target)
         {
+            case CanvasTarget.Card(var index) when index < _editGrid.Cards.Count && _editGrid.Cards[index].IsZone:
+                menu.Items.Add(Heading(string.IsNullOrWhiteSpace(_editGrid.Cards[index].Name) ? "Overview" : _editGrid.Cards[index].Name!));
+                AddZoneCardItems(menu, index);
+                return true;
             case CanvasTarget.Card(var index) when index < _editGrid.Cards.Count:
                 var label = CardCatalog.Find(_editGrid.Cards[index].Content)?.Label ?? "Card";
                 menu.Items.Add(Heading(_editGrid.Cards[index].IsSeparator ? label : $"{label} card"));
@@ -630,7 +641,7 @@ public partial class MainWindow : Window
                     if (ReferenceEquals(next, _editGrid) && c.Kind == CardKind.DriveOverview)
                         ShowNotice("Drive overview needs 3 columns and 7 rows of free cells. Use Small or Extra small cells.");
                     EditGrid(next);
-                });
+                }, o => PlaceOverview(o, col, row));
                 menu.Items.Add(add);
                 foreach (var (name, horizontal) in new[] { ("Add horizontal line", true), ("Add vertical line", false) })
                 {
@@ -907,7 +918,9 @@ public partial class MainWindow : Window
     /// The catalogue as submenus of <paramref name="parent"/>: Overviews, then the single-reading groups. The current
     /// content is checked; choosing one calls <paramref name="pick"/>.
     /// </summary>
-    static void AddCatalogue(ItemsControl parent, string? current, Action<CardContent> pick)
+    /// <remarks>With <paramref name="pickOverview"/>, a <b>My overviews</b> group follows Overviews: the saved custom
+    /// overviews by name, or "(none)" disabled.</remarks>
+    void AddCatalogue(ItemsControl parent, string? current, Action<CardContent> pick, Action<SavedOverview>? pickOverview = null)
     {
         foreach (var group in CardCatalog.Groups)
         {
@@ -920,7 +933,23 @@ public partial class MainWindow : Window
             }
             sub.IsChecked = CardCatalog.Find(current)?.Group == group;
             parent.Items.Add(sub);
+            if (pickOverview is not null && parent.Items.Count == 1) parent.Items.Add(MyOverviewsGroup(pickOverview));
         }
+    }
+
+    /// <summary>The catalogue's My overviews group: one item per saved custom overview, or "(none)" disabled.</summary>
+    MenuItem MyOverviewsGroup(Action<SavedOverview> pick)
+    {
+        var sub = new MenuItem { Header = CardCatalog.ZoneGroup };
+        foreach (var overview in _settings.Overviews ?? [])
+        {
+            var o = overview;
+            var item = new MenuItem { Header = o.Name, ToolTip = $"{o.W}×{o.H} on {o.Cells.Label()} cells, {o.Cards.Count} cards" };
+            item.Click += (_, _) => pick(o);
+            sub.Items.Add(item);
+        }
+        if (sub.Items.Count == 0) sub.Items.Add(new MenuItem { Header = "(none)", IsEnabled = false });
+        return sub;
     }
 
     /// <summary>A card's actions: Show (another content, same size), Size (by rows; sizes that don't fit disabled), Remove.</summary>
@@ -933,6 +962,12 @@ public partial class MainWindow : Window
             var next = _editGrid.Show(index, c.Id);
             if (ReferenceEquals(next, _editGrid) && c.Kind == CardKind.DriveOverview)
                 ShowNotice("Drive overview needs a card at least 3 columns by 7 rows.");
+            EditGrid(next);
+        }, o =>
+        {
+            // the card gives way to a copy of the overview at its top-left cell, if the copy fits there
+            var next = _editGrid.Remove(index).PlaceOverview(o.ToCard(), o.Cells, card.Col, card.Row, Log.Info);
+            if (next.Cards.Count < _editGrid.Cards.Count) { ShowNotice($"\"{o.Name}\" doesn't fit there ({o.W}×{o.H} on {o.Cells.Label()} cells)."); return; }
             EditGrid(next);
         });
         var size = new MenuItem { Header = "Size" };
@@ -1220,28 +1255,57 @@ public partial class MainWindow : Window
     }
 
     /// <summary>The Edit text dialog for a text card (several lines allowed); null when cancelled.</summary>
-    string? AskText(string? current)
+    string? AskText(string? current) =>
+        Prompt("Edit text", "Text shown on the card (Enter for a new line):", current, multiline: true, validate: null)?.Replace("\r\n", "\n");
+
+    /// <summary>A one-line name prompt: <paramref name="validate"/> gives why a name is refused (shown under the box,
+    /// Save stays disabled) or null. Returns the trimmed name, or null when cancelled.</summary>
+    string? PromptName(string title, string? initial, Func<string, string?> validate) =>
+        (NamePrompt is { } answer ? answer(title, initial, validate) : Prompt(title, "Name:", initial, multiline: false, validate))?.Trim();
+
+    /// <summary>Answers <see cref="PromptName"/> instead of the dialog (title, suggested name, validation → name or null); for tests.</summary>
+    internal Func<string, string?, Func<string, string?>, string?>? NamePrompt { get; set; }
+
+    /// <summary>The text dialogs: a caption, a box (one line, or several with Enter for a new line), an optional validation
+    /// message, Save and Cancel; null when cancelled.</summary>
+    string? Prompt(string title, string caption, string? initial, bool multiline, Func<string, string?>? validate)
     {
         var dialog = new Window
         {
-            Title = "Edit text", SizeToContent = SizeToContent.Height, Width = 400,
+            Title = title, SizeToContent = SizeToContent.Height, Width = multiline ? 400 : 360,
             ResizeMode = ResizeMode.NoResize, WindowStartupLocation = WindowStartupLocation.CenterOwner, ShowInTaskbar = false,
         };
         if (IsVisible) dialog.Owner = this;
         var content = new StackPanel { Margin = new Thickness(16) };
-        content.Children.Add(new TextBlock { Text = "Text shown on the card (Enter for a new line):", Margin = new Thickness(0, 0, 0, 8) });
-        var box = new TextBox { Text = current ?? "", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 60, MaxLength = 200 };
+        content.Children.Add(new TextBlock { Text = caption, Margin = new Thickness(0, 0, 0, 8) });
+        var box = multiline
+            ? new TextBox { Text = initial ?? "", AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 60, MaxLength = 200 }
+            : new TextBox { Text = initial ?? "", MaxLength = 80, MinWidth = 250 };
         content.Children.Add(box);
+        var error = new TextBlock { Foreground = Brushes.Firebrick, Margin = new Thickness(0, 6, 0, 0), TextWrapping = TextWrapping.Wrap, Visibility = Visibility.Collapsed };
+        content.Children.Add(error);
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 16, 0, 0) };
-        var save = new Button { Content = "Save", IsDefault = false, MinWidth = 75, Margin = new Thickness(0, 0, 8, 0) };
+        var save = new Button { Content = "Save", IsDefault = !multiline, MinWidth = 75, Margin = new Thickness(0, 0, 8, 0) };
         var cancel = new Button { Content = "Cancel", IsCancel = true, MinWidth = 75 };
         save.Click += (_, _) => dialog.DialogResult = true;
+        if (validate is not null)
+        {
+            void check()
+            {
+                string? why = validate(box.Text);
+                error.Text = why ?? "";
+                error.Visibility = why is null ? Visibility.Collapsed : Visibility.Visible;
+                save.IsEnabled = why is null;
+            }
+            box.TextChanged += (_, _) => check();
+            check();
+        }
         buttons.Children.Add(save);
         buttons.Children.Add(cancel);
         content.Children.Add(buttons);
         dialog.Content = content;
         dialog.ContentRendered += (_, _) => { box.Focus(); box.SelectAll(); };
-        return dialog.ShowDialog() == true ? box.Text.Replace("\r\n", "\n") : null;
+        return dialog.ShowDialog() == true ? box.Text : null;
     }
 
     void FillMonitorMenu()
@@ -1425,6 +1489,121 @@ public partial class MainWindow : Window
             return;
         }
         Application.Current.Shutdown();
+    }
+
+    // --- custom overviews: the zone tool, My overviews, zone overview cards ---
+
+    /// <summary>Canvas ▸ Create overview from zone (unlocked): the zone tool, then <see cref="CreateOverviewFrom"/>.</summary>
+    void StartZoneTool()
+    {
+        if (_settings.Locked) return;
+        ShowNotice("Drag across the cards to group. Esc or right-click cancels.");
+        Panel.BeginZoneMode(CreateOverviewFrom);
+    }
+
+    /// <summary>A traced zone: "no card" says so; otherwise asks for a name, then <see cref="CreateOverview"/>.</summary>
+    void CreateOverviewFrom((int Col, int Row, int W, int H) cells)
+    {
+        if (_editGrid.ZoneFor(cells.Col, cells.Row, cells.W, cells.H) is null) { ShowNotice("No card in zone: nothing was created."); return; }
+        if (PromptName("Create overview", _settings.NextOverviewName(), n => _settings.OverviewNameError(n)) is { } name)
+            CreateOverview(cells, name);
+    }
+
+    /// <summary>
+    /// Makes the cards in the traced <paramref name="cells"/> (grown to whole cards) one zone overview card named
+    /// <paramref name="name"/>: the custom overview is saved at once, and the canvas change is one undoable step. False
+    /// (nothing changed) when the zone holds no card, the name is refused or a separator lies across the zone.
+    /// </summary>
+    internal bool CreateOverview((int Col, int Row, int W, int H) cells, string name)
+    {
+        if (_settings.Locked) return false;
+        if (_editGrid.ZoneFor(cells.Col, cells.Row, cells.W, cells.H) is not { } zone) { ShowNotice("No card in zone: nothing was created."); return false; }
+        if (_settings.OverviewNameError(name) is { } why) { ShowNotice(why); return false; }
+        var next = _editGrid.Group(zone, name.Trim());
+        if (ReferenceEquals(next, _editGrid)) { ShowNotice("A separator crosses the zone: nothing was created."); return false; }
+        var card = next.Cards[^1];
+        if (_settings.WithOverview(SavedOverview.From(card, _editGrid.CellSize, name, DateTime.Now)) is not { } settings) return false;
+        Update(settings);
+        Log.Info($"Custom overview \"{name.Trim()}\" created ({card.W}×{card.H}, {card.Inner!.Count} cards).");
+        EditGrid(next);
+        return true;
+    }
+
+    /// <summary>Places a copy of custom overview <paramref name="overview"/> with its top-left at a cell, if it fits there.</summary>
+    internal bool PlaceOverview(SavedOverview overview, int col, int row)
+    {
+        if (_settings.Locked) return false;
+        var next = _editGrid.PlaceOverview(overview.ToCard(), overview.Cells, col, row, Log.Info);
+        if (ReferenceEquals(next, _editGrid))
+        {
+            ShowNotice($"\"{overview.Name}\" doesn't fit there ({overview.W}×{overview.H} on {overview.Cells.Label()} cells).");
+            return false;
+        }
+        EditGrid(next);
+        return true;
+    }
+
+    /// <summary>Renames custom overview <paramref name="name"/> at once (also while locked); false if refused (shown).</summary>
+    internal bool RenameOverview(string name, string newName)
+    {
+        if (_settings.RenameOverview(name, newName) is not { } settings)
+        {
+            ShowNotice(_settings.OverviewNameError(newName, except: name) ?? $"No overview named \"{name}\".");
+            return false;
+        }
+        Update(settings);
+        Log.Info($"Custom overview \"{name}\" renamed \"{newName.Trim()}\".");
+        return true;
+    }
+
+    /// <summary>Deletes custom overview <paramref name="name"/> at once (also while locked); copies on the canvas stay.</summary>
+    internal void DeleteOverview(string name)
+    {
+        Update(_settings.DeleteOverview(name));
+        Log.Info($"Custom overview \"{name}\" deleted.");
+    }
+
+    /// <summary>Canvas ▸ My overviews: each saved custom overview with Rename… and Delete, or "(none)" disabled.</summary>
+    void FillMyOverviews()
+    {
+        _myOverviewsItem.Items.Clear();
+        foreach (var overview in _settings.Overviews ?? [])
+        {
+            string n = overview.Name;
+            var sub = new MenuItem { Header = n };
+            var rename = new MenuItem { Header = "Rename…" };
+            rename.Click += (_, _) =>
+            {
+                if (PromptName("Rename overview", n, t => _settings.OverviewNameError(t, except: n)) is { } t) RenameOverview(n, t);
+            };
+            var delete = new MenuItem { Header = "Delete", ToolTip = "Copies already on the canvas stay" };
+            delete.Click += (_, _) => DeleteOverview(n);
+            sub.Items.Add(rename);
+            sub.Items.Add(delete);
+            _myOverviewsItem.Items.Add(sub);
+        }
+        if (_myOverviewsItem.Items.Count == 0) _myOverviewsItem.Items.Add(new MenuItem { Header = "(none)", IsEnabled = false });
+    }
+
+    /// <summary>A zone overview card's actions: Rename…, Plain (no background), Duplicate, Ungroup, Remove.</summary>
+    void AddZoneCardItems(ItemsControl menu, int index)
+    {
+        var card = _editGrid.Cards[index];
+        var rename = new MenuItem { Header = "Rename…", ToolTip = "This card only; the saved overview keeps its name" };
+        rename.Click += (_, _) =>
+        {
+            if (PromptName("Rename card", card.Name, t => string.IsNullOrWhiteSpace(t) ? "Enter a name." : null) is { } t)
+                EditGrid(_editGrid.Rename(index, t));
+        };
+        var plain = new MenuItem { Header = "Plain (no background)", IsCheckable = true, IsChecked = card.Plain };
+        plain.Click += (_, _) => EditGrid(_editGrid.SetPlain(index, !card.Plain));
+        var duplicate = new MenuItem { Header = "Duplicate", IsEnabled = _editGrid.DuplicatePlace(index) is not null };
+        duplicate.Click += (_, _) => EditGrid(_editGrid.Duplicate(index));
+        var ungroup = new MenuItem { Header = "Ungroup", ToolTip = "Its cards become separate cards at the same cells" };
+        ungroup.Click += (_, _) => EditGrid(_editGrid.Ungroup(index));
+        var remove = new MenuItem { Header = "Remove" };
+        remove.Click += (_, _) => EditGrid(_editGrid.Remove(index));
+        foreach (var item in new[] { rename, plain, duplicate, ungroup, remove }) menu.Items.Add(item);
     }
 
     void ShowNotice(string text)

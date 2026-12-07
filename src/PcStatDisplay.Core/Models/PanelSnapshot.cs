@@ -10,7 +10,8 @@ public sealed record GpuReading(
     double? Power = null,
     double? PowerLimit = null,
     double? VramUsedMb = null,
-    double? FanRpm = null)
+    double? FanRpm = null,
+    double? ClockGHz = null)
 {
     public const double VramTotalMb = 16384;
     [JsonIgnore]
@@ -33,6 +34,16 @@ public sealed record PanelSnapshot
     public double? CpuLoad { get; init; }
     public double? CpuTemp { get; init; }
     public double? CpuTctl { get; init; }
+    /// <summary>CCD1 / CCD2 die temperatures (Tdie).</summary>
+    public double? Ccd1Temp { get; init; }
+    public double? Ccd2Temp { get; init; }
+    /// <summary>Average core clock, in GHz.</summary>
+    public double? CpuClockGHz { get; init; }
+    /// <summary>
+    /// Load of each core in %, core 1 first (each the average of its threads); null when no core is mapped, an entry
+    /// null when that core has no reading. A list, so it compares by reference in the record's equality.
+    /// </summary>
+    public IReadOnlyList<double?>? CpuCoreLoads { get; init; }
     public double? CpuPower { get; init; }
     public double? BoardTemp { get; init; }
     public double? VrmTemp { get; init; }
@@ -57,6 +68,9 @@ public sealed record PanelSnapshot
     public double? FanCpuOpt { get; init; }
     public double? FanChassis3 { get; init; }
     public double? FanChassis5 { get; init; }
+
+    /// <summary>Core <paramref name="n"/>'s load (1-based), or null.</summary>
+    public double? CoreLoad(int n) => CpuCoreLoads is { } loads && n >= 1 && n <= loads.Count ? loads[n - 1] : null;
 
     public static PanelSnapshot Empty { get; } = new();
 }

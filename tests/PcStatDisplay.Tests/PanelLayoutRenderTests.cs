@@ -66,6 +66,8 @@ public class PanelLayoutRenderTests
         foreach (var preset in LayoutPresets.All)   // every preset converted to the other cell sizes
             foreach (var size in new[] { CellSize.ExtraSmall, CellSize.Small, CellSize.Large, CellSize.ExtraLarge })
                 cases.Add($"max/preset-{preset.Id}~{size}");
+        foreach (var size in CellSizes.All)   // the default layout, with its extras where cells are free
+            foreach (var values in new[] { "max", "missing" }) cases.Add($"{values}/default~{size}");
         foreach (var size in new[] { "2x1", "4x1", "4x2", "9x5" }) cases.Add($"max/text@{size}");   // an empty text card
         cases.Add("max/textcard");                                                                // long text on two lines
         cases.Add("max/renamed");                                                                 // long renamed labels
@@ -140,6 +142,7 @@ public class PanelLayoutRenderTests
         if (kind == "bars-right") return (Sep(CardGrid.Default, Filled(new PanelBars(true, false, SideBar.Right), 20), BarLayout.AuthoredGrid(new PanelBars(true, false, SideBar.Right))), false);
         if (kind == "bars-footer") return (Sep(CardGrid.Default, Filled(new PanelBars(Footer: true), 40), BarLayout.AuthoredGrid(new PanelBars(Footer: true))), true);
         if (kind == "default") return (LayoutPresets.Default(CellSize.Medium), true);
+        if (kind.StartsWith("default~")) return (LayoutPresets.Default(Enum.Parse<CellSize>(kind[8..])), true);   // with the extras where cells are free
         if (kind == "textcard")
             return (new CardGrid([new GridCard(CardCatalog.TextCardId, 0, 0, 6, 2) { Text = "Main workstation, upstairs office\nRTX 5060 Ti × 2" },
                 new GridCard(CardCatalog.TextCardId, 6, 0, 2, 1) { Text = "Very long single line that cannot fit" }]), false);
@@ -332,11 +335,12 @@ public class PanelLayoutRenderTests
         else if (name == "max")
         {
             // Highest plausible readings (RTX 5060 Ti ≤ 180 W, 9950X3D ≤ ~230 W, with margin).
-            var gpu = new GpuReading(Load: 100, Temp: 105, MemoryTemp: 110, Power: 250, PowerLimit: 100, VramUsedMb: 16384, FanRpm: 9999);
+            var gpu = new GpuReading(Load: 100, Temp: 105, MemoryTemp: 110, Power: 250, PowerLimit: 100, VramUsedMb: 16384, FanRpm: 9999, ClockGHz: 9.99);
             var drive = new DriveReading(UsedPercent: 100, FreeGb: 9999, ReadMBs: 9999.9, WriteMBs: 9999.9, Temp: 105);
             vm.ApplySnapshot(new PanelSnapshot
             {
-                CpuLoad = 100, CpuTemp = 105, CpuTctl = 105, CpuPower = 300, BoardTemp = 105, VrmTemp = 105,
+                CpuLoad = 100, CpuTemp = 105, CpuTctl = 105, Ccd1Temp = 105, Ccd2Temp = 105, CpuClockGHz = 9.99,
+                CpuCoreLoads = Enumerable.Repeat<double?>(100, SensorCatalog.CoreCount).ToList(), CpuPower = 300, BoardTemp = 105, VrmTemp = 105,
                 MemoryUsedMb = 65536, Gpu1 = gpu, Gpu2 = gpu, Drive1 = drive, Drive2 = drive,
                 NetDownKBs = 125000, NetUpKBs = 125000,
                 FanAio = 9999, FanCpu = 9999, FanCpuOpt = 9999, FanChassis3 = 9999, FanChassis5 = 9999,
@@ -532,6 +536,50 @@ public class PanelLayoutRenderTests
             Assert.True(inside.Count > 5, $"card {card} has {inside.Count} elements");
             double bottom = inside.Max(r => r.Bottom);
             Assert.True(card.Bottom - bottom <= MaxEmpty, $"card {card} is empty for {card.Bottom - bottom:0} px at the bottom");
+        }
+    });
+
+    [Fact]
+    public void A_zone_card_draws_its_cards_at_their_cells_and_takes_their_clicks() => Sta(() =>
+    {
+        var zone = new GridCard(CardCatalog.ZoneId, 4, 1, 4, 2, Inner: [new("gpu1.load", 0, 0, 2, 2), new("gpu1.fan", 2, 0, 2, 1)]) { Name = "GPU 1 cooling" };
+        var grid = new CardGrid([zone]);
+        var view = new PanelView { DataContext = Model("max") };
+        view.Apply(grid, locked: false);
+        view.Measure(new Size(1280, 400));
+        view.Arrange(new Rect(0, 0, 1280, 400));
+        view.UpdateLayout();
+        var bmp = new RenderTargetBitmap(1280, 400, 96, 96, PixelFormats.Pbgra32);
+        bmp.Render(view);
+        var png = new PngBitmapEncoder();
+        png.Frames.Add(BitmapFrame.Create(bmp));
+        using (var fs = File.Create(Path.Combine(Path.GetTempPath(), "pcstat-panel-zone.png"))) png.Save(fs);
+
+        var card = Assert.Single(view.Cards);
+        Assert.True(card.IsZone);
+        Assert.Equal("GPU 1 cooling", card.ToolTip);
+        var g = view.Geometry.Grid;
+        Assert.Equal(["gpu1.load", "gpu1.fan"], card.ZoneViews.Select(v => v.Card.Content));
+        for (int k = 0; k < 2; k++)
+        {
+            var expected = g.Rect(zone.Inner![k] with { Col = zone.Col + zone.Inner[k].Col, Row = zone.Row + zone.Inner[k].Row });
+            var actual = Box(card.ZoneViews[k], view);
+            Assert.True(Math.Abs(actual.X - expected.X) < 0.5 && Math.Abs(actual.Y - expected.Y) < 0.5
+                && Math.Abs(actual.Width - expected.Width) < 0.5 && Math.Abs(actual.Height - expected.Height) < 0.5,
+                $"zone card {k} at {actual}, expected {expected}");
+        }
+        Assert.Empty(view.Grips);                                                  // a zone card is never resized
+        Assert.DoesNotContain(Descendants(card).OfType<FreeCell>(), _ => true);    // nor shows free cells
+
+        // a click in an inner card resolves to the zone card's target
+        foreach (var inner in card.ZoneViews)
+        {
+            var r = Box(inner, view);
+            var hit = VisualTreeHelper.HitTest(view, new Point(r.X + r.Width / 2, r.Y + r.Height / 2))?.VisualHit;
+            CanvasTarget? target = null;
+            for (var d = hit; d is not null && target is null; d = VisualTreeHelper.GetParent(d))
+                if (d is FrameworkElement { Tag: CanvasTarget t }) target = t;
+            Assert.Equal(new CanvasTarget.Card(0), target);
         }
     });
 }

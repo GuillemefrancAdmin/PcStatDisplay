@@ -226,7 +226,7 @@ static class CardVisuals
         double? max = ReadingMaxes.Apply(def).ShownMax;   // records the reading, for the card's Show maximum item
         var gauge = new RingGauge
         {
-            Width = g, Height = g, Accent = def.Accent, UnitPt = unitPt, ValueFontSize = Math.Clamp(g * 0.32, 40, 72),
+            Width = g, Height = g, Accent = def.Accent, Warn = !gb, UnitPt = unitPt, ValueFontSize = Math.Clamp(g * 0.32, 40, 72),
             Maximum = max ?? def.Bar?.Max ?? 100, Divisor = gb ? 1024 : 1,
             UnitLabel = !gb ? def.Unit.Trim() : MemoryTotals.On ? $"/{MemoryTotals.Total(def)} GB" : "GB",
             MaxLabel = max is { } m ? Format.Number(Units.Shown(m, def.Unit).Value, 0) : null,
@@ -354,8 +354,7 @@ static class CardVisuals
         var bar = new MeterBar
         {
             Width = 80, Height = 10, Accent = cpu ? Palette.Mem : Accent(kind),
-            Maximum = cpu ? PanelSnapshot.MemoryTotalMb : GpuReading.VramTotalMb,
-            Limit1 = cpu ? 52429 : 13107, Limit2 = cpu ? 58982 : 14746, Limit3 = cpu ? 62259 : 15565,
+            Maximum = cpu ? PanelSnapshot.MemoryTotalMb : GpuReading.VramTotalMb,   // memory keeps its colour: no limits
         };
         bar.SetBinding(MeterBar.ValueProperty, new Binding(cpu ? "Snapshot.MemoryUsedMb" : Ids(kind).Prefix + ".VramUsedMb"));
         if (Display.ShowPeaks) bar.SetBinding(MeterBar.PeakProperty, new Binding(cpu ? "MemoryPeakMb" : (kind == CardKind.Gpu1 ? "Gpu1Card" : "Gpu2Card") + ".VramPeakMb"));
